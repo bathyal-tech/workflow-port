@@ -587,6 +587,68 @@ export function codeOnly(source) {
 }
 
 /**
+ * Blank helper-function bodies so top-level checks ignore helper-scoped
+ * code: a `return` inside `function pickBest` is a helper early return,
+ * not the workflow result. Mirrors the helper-excluding check in
+ * src/grok.mjs (same declaration patterns). Length and newlines are
+ * preserved so indices, line numbers, and `^` anchors keep working.
+ * @param {string} source
+ * @param {string} masked codeOnly(source)
+ * @returns {string}
+ */
+export function maskHelperBodies(source, masked) {
+  /** @type {{ start: number, end: number }[]} */
+  const ranges = [];
+  const seen = new Set();
+  const patterns = [
+    /(^|[^\w$])async\s+function\s+([A-Za-z_$][\w$]*)\s*\(/g,
+    /(^|[^\w$])function\s+([A-Za-z_$][\w$]*)\s*\(/g,
+    /const\s+([A-Za-z_$][\w$]*)\s*=\s*async\s*\(/g,
+    /const\s+([A-Za-z_$][\w$]*)\s*=\s*\(/g,
+    /const\s+([A-Za-z_$][\w$]*)\s*=\s*[A-Za-z_$][\w$]*\s*=>/g,
+  ];
+  for (const re of patterns) {
+    let m;
+    while ((m = re.exec(source)) !== null) {
+      const name = m[2] ?? m[1];
+      if (!name || seen.has(name)) continue;
+      if (masked[m.index] === " ") continue;
+      const parenOpen = source.indexOf("(", m.index);
+      if (parenOpen < 0) continue;
+      const parenClose = matchDelim(source, parenOpen, "(", ")");
+      if (parenClose < 0) continue;
+      const after = source.slice(parenClose + 1).trimStart();
+      let end = -1;
+      if (after.startsWith("{")) {
+        const bOpen = source.indexOf("{", parenClose);
+        const bClose = matchDelim(source, bOpen, "{", "}");
+        if (bClose < 0) continue;
+        end = bClose;
+      } else if (after.startsWith("=>")) {
+        const arrowAt = parenClose + 1 + source.slice(parenClose + 1).indexOf("=>") + 2;
+        const bodyAt = arrowAt + source.slice(arrowAt).search(/\S/);
+        if (source[bodyAt] !== "{") continue;
+        const bClose = matchDelim(source, bodyAt, "{", "}");
+        if (bClose < 0) continue;
+        end = bClose;
+      } else {
+        continue;
+      }
+      const lineStart = source.lastIndexOf("\n", m.index - 1) + 1;
+      seen.add(name);
+      ranges.push({ start: lineStart, end });
+    }
+  }
+  if (!ranges.length) return masked;
+  return masked
+    .split("")
+    .map((ch, idx) =>
+      ch !== "\n" && ranges.some((r) => idx >= r.start && idx <= r.end) ? " " : ch,
+    )
+    .join("");
+}
+
+/**
  * Remove Muse-rejected constraint keys (minimum, anyOf, format, ...)
  * at any depth of a schema literal. Values go whole — balanced, so a
  * nested `anyOf: [{...}, {...}]` never leaves a stump. A rejected name
@@ -692,10 +754,143 @@ function removeRejectedSchemaKeys(text) {
 }
 
 /**
+ * Banned schema keys used as real schema keywords in one literal. A
+ * rejected name directly under `properties:` whose value is a schema
+ * object is a field name (data), not a keyword, and is exempt — mirroring
+ * removeRejectedSchemaKeys so checking and stripping agree. `description`
+ * / `title` only count when string-valued, matching the stripper
+ * (`title: { type: "string" }` is a data field name).
+ * @param {string} literal
+ * @returns {string[]} banned key names in first-seen order
+ */
+export function findRejectedSchemaKeys(literal) {
+  const masked = codeOnly(literal);
+  /** @type {string[]} */
+  const found = [];
+  /** @type {{ fields: boolean, lastKey: string | null }[]} */
+  const stack = [];
+  const keyRe = /"?([A-Za-z_$][\w$]*|\$ref)"?\s*:/y;
+  let i = 0;
+  while (i < masked.length) {
+    const c = masked[i] ?? "";
+    if (c === "{") {
+      const parent = stack[stack.length - 1];
+      stack.push({ fields: parent?.lastKey === "properties", lastKey: null });
+      i += 1;
+      continue;
+    }
+    if (c === "}") {
+      stack.pop();
+      i += 1;
+      continue;
+    }
+    const frame = stack[stack.length - 1];
+    if (!frame || !/[A-Za-z$"]/.test(c)) {
+      i += 1;
+      continue;
+    }
+    let p = i - 1;
+    while (p >= 0 && /\s/.test(masked[p] ?? "")) p -= 1;
+    if (p >= 0 && masked[p] !== "{" && masked[p] !== ",") {
+      i += 1;
+      continue;
+    }
+    keyRe.lastIndex = i;
+    const km = keyRe.exec(masked);
+    if (!km) {
+      i += 1;
+      continue;
+    }
+    const key = km[1] ?? "";
+    frame.lastKey = key;
+    let vs = i + km[0].length;
+    while (vs < masked.length && /\s/.test(masked[vs] ?? "")) vs += 1;
+    if (frame.fields && masked[vs] === "{") {
+      i = vs;
+      continue;
+    }
+    if (key === "description" || key === "title") {
+      const vc = masked[vs] ?? "";
+      if (vc === '"' || vc === "'" || vc === "`") found.push(key);
+    } else if (SCHEMA_KEYWORDS_BAD.includes(key)) {
+      found.push(key);
+    }
+    i = vs;
+  }
+  return [...new Set(found)];
+}
+
+/**
+ * Spans of object-valued `notes:` keys that are genuine schema keywords.
+ * A `notes:` directly under `properties:` is a field definition (data,
+ * kept) — mirroring removeRejectedSchemaKeys and
+ * collectPreservedSchemaKeys so stripping and preserving agree.
+ * @param {string} text
+ * @param {string} masked codeOnly mask of `text`
+ * @returns {{ start: number, end: number }[]}
+ */
+function genuineNotesSpans(text, masked) {
+  /** @type {{ start: number, end: number }[]} */
+  const spans = [];
+  /** @type {{ fields: boolean, lastKey: string | null }[]} */
+  const stack = [];
+  const keyRe = /"?([A-Za-z_$][\w$]*|\$ref)"?\s*:/y;
+  let i = 0;
+  while (i < masked.length) {
+    const c = masked[i] ?? "";
+    if (c === "{") {
+      const parent = stack[stack.length - 1];
+      stack.push({ fields: parent?.lastKey === "properties", lastKey: null });
+      i += 1;
+      continue;
+    }
+    if (c === "}") {
+      stack.pop();
+      i += 1;
+      continue;
+    }
+    const frame = stack[stack.length - 1];
+    if (!frame || !/[A-Za-z$"]/.test(c)) {
+      i += 1;
+      continue;
+    }
+    let p = i - 1;
+    while (p >= 0 && /\s/.test(masked[p] ?? "")) p -= 1;
+    if (p >= 0 && masked[p] !== "{" && masked[p] !== ",") {
+      i += 1;
+      continue;
+    }
+    keyRe.lastIndex = i;
+    const km = keyRe.exec(masked);
+    if (!km) {
+      i += 1;
+      continue;
+    }
+    const key = km[1] ?? "";
+    frame.lastKey = key;
+    let vs = i + km[0].length;
+    while (vs < masked.length && /\s/.test(masked[vs] ?? "")) vs += 1;
+    if (key !== "notes" || frame.fields || masked[vs] !== "{") {
+      i = vs;
+      continue;
+    }
+    const ve = matchDelim(text, vs, "{", "}") + 1;
+    const start = i;
+    let end = ve;
+    let j = end;
+    while (j < masked.length && /\s/.test(masked[j] ?? "")) j += 1;
+    if (masked[j] === ",") end = j + 1;
+    spans.push({ start, end });
+    i = ve;
+  }
+  return spans;
+}
+
+/**
  * Remove Muse-rejected keys from one schema-like object literal:
  * string-valued `description`/`title` keys and object-valued `notes` keys.
- * Property-name shapes (`title: { type: "string" }`) and runtime
- * `notes: <expr>` are kept.
+ * Property-name shapes (`title: { type: "string" }`, `notes` field
+ * definitions under `properties:`) and runtime `notes: <expr>` are kept.
  * @param {string} literal
  * @returns {{ text: string, removed: { description: number, title: number, notes: number, constraints: number } }}
  */
@@ -704,21 +899,38 @@ export function stripSchemaProps(literal) {
   const removed = { description: 0, title: 0, notes: 0, constraints: 0 };
   let text = literal;
   const strVal = `(?:${JS_STRING_ATOM})(?:\\s*\\+\\s*(?:${JS_STRING_ATOM}))*`;
-  const descRe = new RegExp(`([,{]\\s*)description\\s*:\\s*${strVal}\\s*,?`, "g");
-  text = text.replace(descRe, (_m, prefix) => {
-    removed.description += 1;
-    return prefix;
-  });
-  const titleRe = new RegExp(`([,{]\\s*)title\\s*:\\s*(?:${JS_STRING_ATOM})\\s*,?`, "g");
-  text = text.replace(titleRe, (_m, prefix) => {
-    removed.title += 1;
-    return prefix;
-  });
-  const notesRe = /([,{]\s*)notes\s*:\s*\{[^{}]*\}\s*,?/g;
-  text = text.replace(notesRe, (_m, prefix) => {
+  /** @type {{ re: RegExp, key: "description" | "title" }[]} */
+  const jobs = [
+    { re: new RegExp(`([,{]\\s*)description\\s*:\\s*${strVal}\\s*,?`, "g"), key: "description" },
+    { re: new RegExp(`([,{]\\s*)title\\s*:\\s*(?:${JS_STRING_ATOM})\\s*,?`, "g"), key: "title" },
+  ];
+  // Each match is located on the codeOnly mask (1:1 with the text, string
+  // and comment contents blanked), so `description:` text inside a string
+  // literal — e.g. an enum value like "a, description: 'x'" — never
+  // matches; only real code keys are spliced from the original text.
+  for (const { re, key } of jobs) {
+    const masked = codeOnly(text);
+    /** @type {{ start: number, end: number }[]} */
+    const spans = [];
+    re.lastIndex = 0;
+    let m;
+    while ((m = re.exec(masked)) !== null) {
+      const prefix = m[1] ?? "";
+      spans.push({ start: m.index + prefix.length, end: m.index + m[0].length });
+    }
+    for (let s = spans.length - 1; s >= 0; s -= 1) {
+      const span = /** @type {{ start: number, end: number }} */ (spans[s]);
+      text = text.slice(0, span.start) + text.slice(span.end);
+      removed[key] += 1;
+    }
+  }
+  // Object-valued `notes` keys are genuine schema keywords only outside
+  // `properties:` — a field named `notes` is data and stays, so `required`
+  // keeps pointing at a defined property.
+  for (const span of genuineNotesSpans(text, codeOnly(text)).reverse()) {
+    text = text.slice(0, span.start) + text.slice(span.end);
     removed.notes += 1;
-    return prefix;
-  });
+  }
   const rejected = removeRejectedSchemaKeys(text);
   text = rejected.text;
   removed.constraints = rejected.removed;
@@ -1274,20 +1486,120 @@ export function takePreserveBlock(code) {
 }
 
 /**
- * Strip Muse-rejected keys from schema-like consts in place (right to
- * left so offsets stay valid), recording each removed key for round-trip
- * restore. Lines reported are source-relative: later splices never move
- * an earlier const's start.
+ * Schema object literals passed inline at agent() call sites
+ * (`agent(prompt, { ..., schema: {...} })`, the Muse request-object form
+ * `agent({ input, ..., schema: {...} })`, and the rewritten
+ * `agent(museDispatchArgs(prompt, {...}))` form). A `schema:` value that
+ * is an identifier (a named const, handled separately) or a dynamic
+ * expression is not an inline literal and is skipped.
+ * @param {string} code
+ * @returns {{ openIdx: number, closeIdx: number, line: number }[]}
+ */
+function collectInlineSchemas(code) {
+  const masked = codeOnly(code);
+  /** @type {{ openIdx: number, closeIdx: number, line: number }[]} */
+  const out = [];
+  const agentRe = /(?<![\w$.])agent\s*\(/g;
+  let am;
+  while ((am = agentRe.exec(code)) !== null) {
+    if (masked[am.index] === " ") continue;
+    const openIdx = code.indexOf("(", am.index);
+    const closeIdx = matchDelim(code, openIdx, "(", ")");
+    if (closeIdx < 0) continue;
+    const inner = code.slice(openIdx + 1, closeIdx);
+    const args = splitTopLevel(inner);
+    let optsText = null;
+    if (args.length >= 2) {
+      optsText = args[1] ?? null;
+    } else if (args.length === 1) {
+      const first = (args[0] ?? "").trim();
+      if (first.startsWith("{")) {
+        optsText = first;
+      } else {
+        const dm = /^\s*museDispatchArgs\s*\(/.exec(first);
+        if (dm) {
+          const dOpen = first.indexOf("(");
+          const dClose = matchDelim(first, dOpen, "(", ")");
+          if (dClose > 0) {
+            const dArgs = splitTopLevel(first.slice(dOpen + 1, dClose));
+            if (dArgs.length >= 2) optsText = dArgs[1] ?? null;
+          }
+        }
+      }
+    }
+    if (!optsText || !optsText.trimStart().startsWith("{")) continue;
+    const rel = inner.lastIndexOf(optsText);
+    if (rel < 0) continue;
+    const absOptsOpen = openIdx + 1 + rel + (optsText.length - optsText.trimStart().length);
+    if (code[absOptsOpen] !== "{") continue;
+    const optsClose = matchDelim(code, absOptsOpen, "{", "}");
+    if (optsClose < 0) continue;
+    // Top-level `schema:` key of the opts object (depth 1), so a nested
+    // `schema:` inside another option is never mistaken for the schema.
+    let depth = 0;
+    let found = -1;
+    for (let i = absOptsOpen + 1; i < optsClose; i += 1) {
+      const c = masked[i] ?? "";
+      if (c === "{" || c === "[") depth += 1;
+      else if (c === "}" || c === "]") depth -= 1;
+      else if (depth === 0 && /[A-Za-z$"]/.test(c)) {
+        const rest = masked.slice(i, optsClose);
+        const km = /^(?:"schema"|schema)\s*:/.exec(rest);
+        if (km) {
+          found = i;
+          break;
+        }
+      }
+    }
+    if (found < 0) continue;
+    const colon = code.indexOf(":", found);
+    let vs = colon + 1;
+    while (vs < code.length && /\s/.test(code[vs] ?? "")) vs += 1;
+    if (code[vs] !== "{") continue;
+    const end = matchDelim(code, vs, "{", "}");
+    if (end < 0) continue;
+    out.push({ openIdx: vs, closeIdx: end, line: lineOf(code, am.index) });
+  }
+  return out;
+}
+
+/**
+ * Strip Muse-rejected keys from schema-like consts and from inline
+ * `schema:` literals at agent() call sites, in place (right to left so
+ * offsets stay valid), recording each removed key for round-trip restore.
+ * Lines reported are source-relative: later splices never move an earlier
+ * site's start.
  * @param {string} code
  * @param {Gap[]} gaps
  * @returns {{ code: string, preserved: PreserveEntry[] }}
  */
 function stripSchemas(code, gaps) {
   const consts = collectSchemaConsts(code);
+  const inlines = collectInlineSchemas(code);
+  // One pass over every schema literal, right to left so earlier offsets
+  // stay valid while splicing. Inline call-site schemas are named
+  // "inline schema", matching the verifier's wording for the same literal.
+  /** @type {{ name: string, openIdx: number, closeIdx: number, line: number }[]} */
+  const targets = [
+    ...consts.map((c) => ({
+      name: c.name,
+      openIdx: c.openIdx,
+      closeIdx: c.closeIdx,
+      line: lineOf(code, c.openIdx),
+    })),
+    ...inlines.map((s) => ({
+      name: "inline schema",
+      openIdx: s.openIdx,
+      closeIdx: s.closeIdx,
+      line: s.line,
+    })),
+  ].sort((a, b) => b.openIdx - a.openIdx);
   /** @type {PreserveEntry[]} */
   const preserved = [];
-  for (let i = consts.length - 1; i >= 0; i -= 1) {
-    const c = consts[i];
+  for (let i = 0; i < targets.length; i += 1) {
+    const c = /** @type {{ name: string, openIdx: number, closeIdx: number, line: number }} */ (
+      targets[i]
+    );
     const literal = code.slice(c.openIdx, c.closeIdx + 1);
     const entries = collectPreservedSchemaKeys(literal, c.name);
     preserved.unshift(...entries);
@@ -1298,7 +1610,7 @@ function stripSchemas(code, gaps) {
     // them), and rejected constraints (minimum/pattern/…) whose removal
     // silently weakens validation. Name each one.
     for (const e of entries) {
-      const field = e.path.length ? e.path.join(".") : c.name;
+      const field = e.path.length ? e.path.join(".") : e.key;
       if (e.key === "description" && /^"?\s*required\s+(when|if|for)\b/i.test(e.valueSrc)) {
         gaps.push({
           kind: "conditional-required",
@@ -1333,11 +1645,12 @@ function stripSchemas(code, gaps) {
 }
 
 /**
- * Check *_SCHEMA consts against the Muse inline-schema subset. Names and
- * lines come from the original source; the checked literal is the
- * stripped converted code, so removed keys and post-strip size are what
- * the runner will see. `description`/`title` only count when
- * string-valued — `title: { type: "string" }` is a data field name.
+ * Check *_SCHEMA consts and inline agent() `schema:` literals against the
+ * Muse inline-schema subset. Names and lines come from the original
+ * source; the checked literal is the stripped converted code, so removed
+ * keys and post-strip size are what the runner will see.
+ * `description`/`title` only count when string-valued — `title:
+ * { type: "string" }` is a data field name.
  * @param {string} source
  * @param {string} strippedCode
  * @param {Gap[]} gaps
@@ -1364,19 +1677,30 @@ function analyzeSchemas(source, strippedCode, gaps) {
       const closeIdx = matchDelim(source, openIdx, "{", "}");
       if (closeIdx > 0) literal = source.slice(openIdx, closeIdx + 1);
     }
-    const masked = codeOnly(literal);
     const issues = [];
-    if (/(^|[^\w$])description\s*:\s*['"`]/.test(masked))
-      issues.push('uses "description", not allowed in Muse inline schemas');
-    if (/(^|[^\w$])title\s*:\s*['"`]/.test(masked))
-      issues.push('uses "title", not allowed in Muse inline schemas');
-    for (const kw of SCHEMA_KEYWORDS_BAD) {
-      const hitKw = new RegExp(`(^|[^\\w$])${kw.replace("$", "\\$")}\\s*:`).test(masked);
-      if (hitKw) issues.push(`uses "${kw}", not allowed in Muse inline schemas`);
+    for (const kw of findRejectedSchemaKeys(literal)) {
+      issues.push(`uses "${kw}", not allowed in Muse inline schemas`);
     }
     if (Buffer.byteLength(literal, "utf8") > 4096) issues.push("exceeds 4 KiB inline limit");
     schemas.push({ name, line, issues });
     for (const issue of issues) gaps.push({ kind: "schema", line, detail: `${name}: ${issue}` });
+  }
+  // Inline agent() schemas get the same subset check on the stripped
+  // literal — including the 4 KiB size check, which stripping cannot fix
+  // and which the verifier will reject. Positions are post-strip, so a
+  // line may sit above its source line when keys were removed earlier.
+  for (const s of collectInlineSchemas(strippedCode)) {
+    const literal = strippedCode.slice(s.openIdx, s.closeIdx + 1);
+    const line = lineOf(strippedCode, s.openIdx);
+    /** @type {string[]} */
+    const issues = [];
+    for (const kw of findRejectedSchemaKeys(literal)) {
+      issues.push(`uses "${kw}", not allowed in Muse inline schemas`);
+    }
+    if (Buffer.byteLength(literal, "utf8") > 4096) issues.push("exceeds 4 KiB inline limit");
+    schemas.push({ name: "inline schema", line, issues });
+    for (const issue of issues)
+      gaps.push({ kind: "schema", line, detail: `inline schema: ${issue}` });
   }
   return schemas;
 }
@@ -1838,12 +2162,27 @@ export function convert(
   const metaMatch = /export\s+const\s+meta\s*=\s*\{/.exec(code);
   let metaName = null;
   if (metaMatch && maskedForMeta[metaMatch.index] !== " ") {
-    const nameHit = code.slice(metaMatch.index).match(/name\s*:\s*(['"])([^'"]+)\1/);
-    metaName = nameHit ? nameHit[2] : null;
+    // The match covers the whole `export <ws> const <ws> meta <ws> = <ws> {`
+    // declarator, so slice by its length — a fixed prefix length corrupts
+    // non-canonical whitespace. The trailing `{` is the meta object's brace.
+    const openBrace = metaMatch.index + metaMatch[0].length - 1;
+    // `name:` is read from the meta object's own top-level entries only, so
+    // an unrelated `name:` in a later object literal is never stolen.
+    const nameEntry = parseSchemaEntries(code, openBrace).find((e) => e.key === "name");
+    const nameSrc = nameEntry ? code.slice(nameEntry.valueStart, nameEntry.valueEnd).trim() : "";
+    const nameLit = /^(['"])([\s\S]*)\1$/.exec(nameSrc);
+    metaName = nameLit ? nameLit[2] : null;
+    if (metaName === null) {
+      gaps.push({
+        kind: "meta",
+        line: 1,
+        detail: "export const meta has no name — pass name/description at the Workflow launch",
+      });
+    }
     code =
       code.slice(0, metaMatch.index) +
-      "const meta /* Muse: name/description move to the Workflow launch */" +
-      code.slice(metaMatch.index + "export const meta".length);
+      "const meta /* Muse: name/description move to the Workflow launch */ = {" +
+      code.slice(openBrace + 1);
   } else {
     gaps.push({ kind: "meta", line: 1, detail: "no export const meta found" });
   }
@@ -2147,7 +2486,9 @@ export function convert(
       line: 1,
       detail: `${calls.length} agent() call sites — a multi-round sweep exceeds the ~15-child guideline; chunk rounds across runs`,
     });
-  if (!/^\s*return\b/m.test(source)) {
+  // Helper-scoped returns are not the workflow result — only a
+  // top-level return satisfies the terminal-return check.
+  if (!/^\s*return\b/m.test(maskHelperBodies(source, codeOnly(source)))) {
     gaps.push({
       kind: "return",
       line: 1,
@@ -2156,7 +2497,7 @@ export function convert(
   } else {
     // A top-level object return without status: gains status: "ok" so the
     // Muse terminal shape is present. Source fields ride along after it.
-    const retMasked = codeOnly(code);
+    const retMasked = maskHelperBodies(code, codeOnly(code));
     const retMatch = /^return\s*\{/m.exec(retMasked);
     if (retMatch) {
       const openIdx = code.indexOf("{", retMatch.index);

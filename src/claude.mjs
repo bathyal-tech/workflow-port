@@ -24,6 +24,13 @@ import {
   takePreserveBlock,
 } from "./convert.mjs";
 import { splitMuseDispatch } from "./muse.mjs";
+import {
+  grokEmittedVar,
+  grokParallelGroups,
+  grokVarRenames,
+  remapGrokNames,
+  rhaiMapToJs,
+} from "./grok.mjs";
 
 /**
  * @typedef {import("./convert.mjs").Gap} Gap
@@ -581,9 +588,31 @@ export function emitClaudeFromFacts(
     });
   }
 
-  let seq = 0;
-  for (const call of facts.calls) {
-    seq += 1;
+  // Schema consts referenced as output_schema that resolve to a `let`
+  // binding in the Grok source are carried so the output runs as-is; only
+  // a name with no definition keeps the precise "not carried" gap below.
+  /** @type {Map<string, string>} */
+  const carriedSchemas = new Map();
+  for (const s of facts.schemas ?? []) {
+    if (!carriedSchemas.has(s.name)) carriedSchemas.set(s.name, s.literal);
+  }
+  /** @type {string[]} */
+  const referencedSchemas = [
+    ...new Set((facts.calls ?? []).map((c) => c.schema).filter((s) => typeof s === "string")),
+  ];
+  for (const name of referencedSchemas) {
+    const literal = carriedSchemas.get(name);
+    if (literal != null) out.push(`const ${name} = ${rhaiMapToJs(literal)};`);
+  }
+  if (referencedSchemas.some((name) => carriedSchemas.has(name))) out.push("");
+
+  // One agent() expression per call, with per-leg gaps. Fan-out legs reuse
+  // this so sequential and parallel legs carry identical options.
+  /**
+   * @param {import("./grok.mjs").AgentCallFact} call
+   * @returns {string}
+   */
+  const claudeCallExpr = (call) => {
     const prompt = jsPromptForClaude(call.promptSrc);
     if (prompt === null) {
       gaps.push({
@@ -606,7 +635,7 @@ export function emitClaudeFromFacts(
         detail: `"${call.agentType}" — point the call at a real .claude/agents/<name>.md file`,
       });
     }
-    if (call.schema) {
+    if (call.schema && !carriedSchemas.has(call.schema)) {
       gaps.push({
         kind: "schema",
         line: call.line,
@@ -627,30 +656,104 @@ export function emitClaudeFromFacts(
     if (call.model) opts.push(`model: ${JSON.stringify(call.model)}`);
     if (call.schema) opts.push(`schema: ${call.schema}`);
     const promptExpr = prompt ?? `"TODO: translate prompt (source line ${call.line})"`;
-    out.push(`// source line ${call.line}`);
-    out.push(
-      `const r${seq} = await agent(${promptExpr}${opts.length ? `, { ${opts.join(", ")} }` : ""});`,
-    );
-  }
-  if (facts.calls.length) out.push("");
+    return `agent(${promptExpr}${opts.length ? `, { ${opts.join(", ")} }` : ""})`;
+  };
 
-  if (facts.parallelSites > 0) {
+  // Sequential calls and fan-outs emit in source order: legs never consume
+  // sequential `rN` variables, so the fan-out holds the grouped result.
+  const groups = grokParallelGroups(facts);
+  /** @type {Set<import("./grok.mjs").AgentCallFact>} */
+  const memberSet = new Set();
+  for (const g of groups) for (const m of g.members) memberSet.add(m);
+  /** @type {({ pos: number, call: import("./grok.mjs").AgentCallFact } | { pos: number, group: import("./grok.mjs").ParallelGroup })[]} */
+  const events = [];
+  for (const call of facts.calls ?? []) {
+    if (!memberSet.has(call)) events.push({ pos: call.start ?? call.line ?? 0, call });
+  }
+  for (const group of groups) {
+    events.push({ pos: group.site.start ?? group.site.line ?? 0, group });
+  }
+  events.sort((a, b) => a.pos - b.pos);
+  let seq = 0;
+  for (const ev of events) {
+    if ("group" in ev) {
+      const group = ev.group;
+      if (group.members.length === 0) {
+        gaps.push({
+          kind: "parallel",
+          line: group.site.line,
+          detail: `parallel(${group.site.inner.slice(0, 60)}) has no static job maps — rebuild the fan-out by hand`,
+        });
+        out.push(
+          `// TODO: rebuild this parallel() fan-out (source line ${group.site.line}) by hand, then:`,
+        );
+        continue;
+      }
+      out.push(
+        `// source line ${group.site.line}: parallel fan-out with ${group.members.length} job(s)`,
+      );
+      const thunks = group.members.map((m) => `() => ${claudeCallExpr(m)}`);
+      out.push(`const ${group.varName} = await parallel([${thunks.join(", ")}]);`);
+      continue;
+    }
+    seq += 1;
+    out.push(`// source line ${ev.call.line}`);
+    out.push(`const r${seq} = await ${claudeCallExpr(ev.call)};`);
+  }
+  if (events.length) out.push("");
+
+  // Linear scripts lower completely; only actual Rhai branching/loops
+  // need a hand rewrite.
+  if (facts.hasControlFlow) {
     gaps.push({
-      kind: "parallel",
+      kind: "control-flow",
       line: 1,
-      detail: `${facts.parallelSites} parallel() site(s) — rebuild as parallel([() => agent(...)])`,
+      detail: "Rhai control flow was not translated — rewrite branching/loops by hand",
     });
-    out.push("// TODO: rebuild each parallel() fan-out as parallel([() => agent(...)]), then:");
-    out.push("");
   }
-
-  gaps.push({
-    kind: "control-flow",
-    line: 1,
-    detail: "Rhai control flow was not translated — rewrite branching/loops by hand",
-  });
-  out.push("// TODO: map the Grok complete() value here.");
-  out.push(`return { result: ${seq > 0 ? `r${seq}` : "null"} };`);
+  // A bare `complete(<ident>)` carries its value: an agent result becomes
+  // the result, a bound map becomes the result object. Anything else keeps
+  // the placeholder and gets a precise gap instead of a dropped value.
+  const completeArg = (facts.returnSrc ?? "").trim();
+  const completeIdent = /^[A-Za-z_$][\w$]*$/.test(completeArg) ? completeArg : null;
+  if (completeIdent) {
+    const renames = grokVarRenames(facts);
+    const agentVar = grokEmittedVar(facts, facts.completeName ?? completeIdent, seq);
+    const bound = (facts.completeValue ?? "").trim();
+    if (agentVar && (!bound || /agent\s*\(|parallel\s*\(/.test(codeOnly(bound)))) {
+      out.push(`return { result: ${agentVar} };`);
+    } else if (bound.startsWith("#{") && bound.endsWith("}")) {
+      const jsObj = remapGrokNames(rhaiMapToJs(bound), renames);
+      out.push(`return { result: ${jsObj} };`);
+    } else if (bound) {
+      const jsVal = remapGrokNames(bound, renames);
+      gaps.push({
+        kind: "complete",
+        line: 1,
+        detail: `complete(${completeIdent}) carries ${jsVal.slice(0, 60)} — wire it into the return by hand`,
+      });
+      out.push(`// complete(${completeIdent}) value carried below — confirm the return shape.`);
+      out.push(`const ${completeIdent} = ${jsVal};`);
+      out.push(`return { result: ${completeIdent} };`);
+    } else {
+      gaps.push({
+        kind: "complete",
+        line: 1,
+        detail: `complete(${completeIdent}) names an unknown binding — map it by hand`,
+      });
+      out.push("// TODO: map the Grok complete() value here.");
+      out.push(`return { result: ${seq > 0 ? `r${seq}` : "null"} };`);
+    }
+  } else if (completeArg.startsWith("#{") && completeArg.endsWith("}")) {
+    // An inline map names the grouped result directly (e.g. the parallel
+    // fan-out variable) — carry it so every leg reaches the return.
+    const renames = grokVarRenames(facts);
+    const jsObj = remapGrokNames(rhaiMapToJs(completeArg), renames);
+    out.push(`return { result: ${jsObj} };`);
+  } else {
+    out.push("// TODO: map the Grok complete() value here.");
+    out.push(`return { result: ${seq > 0 ? `r${seq}` : "null"} };`);
+  }
   if (!facts.hasReturn) {
     gaps.push({
       kind: "return",
