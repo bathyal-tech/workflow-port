@@ -57,9 +57,13 @@ import {
  * @property {string | null} [schemaExpr]
  * @property {boolean} [schemaInline]
  * @property {string | null} [capability]
+ * @property {string | null} [effort]
+ * @property {string | null} [isolation]
  * @property {boolean} [dynamicOpts]
  * @property {boolean} [spreadOpts]
  * @property {boolean | undefined} inParallel
+ * @property {number} [parallelSite]
+ * @property {string | null} [binding]
  *
  * @typedef {object} SchemaDef
  * @property {string} name
@@ -89,6 +93,16 @@ import {
  * @property {number} start
  * @property {number} end
  *
+ * @typedef {object} BranchFact
+ * @property {number} line
+ * @property {number} start
+ * @property {number} end
+ * @property {string} cond
+ * @property {AgentCallFact} thenCall
+ * @property {AgentCallFact} elseCall
+ * @property {string} target
+ * @property {boolean} simple
+ *
  * @typedef {object} PhaseCallFact
  * @property {string} expr
  * @property {number} line
@@ -105,6 +119,13 @@ import {
  * @property {number} openIdx
  * @property {number} closeIdx
  * @property {string} inner
+ * @property {string | null} [binding]
+ *
+ * @typedef {object} ParallelGroup
+ * @property {ParallelFact} site
+ * @property {number} index
+ * @property {string} varName
+ * @property {AgentCallFact[]} members
  *
  * @typedef {object} WorkflowFacts
  * @property {GrokMeta | null} meta
@@ -119,7 +140,11 @@ import {
  * @property {ParallelFact[]} [parallels]
  * @property {ConstFact[]} [consts]
  * @property {LoopFact[]} [loops]
+ * @property {BranchFact[]} [branches]
+ * @property {boolean} [hasControlFlow]
  * @property {string | null} [returnSrc]
+ * @property {string | null} [completeName]
+ * @property {string | null} [completeValue]
  * @property {string | null} [agentsDir]
  *
  * @typedef {object} GrokReport
@@ -2302,6 +2327,173 @@ function collectLoops(source, masked) {
   return out;
 }
 
+// Skip whitespace and JS comments from idx.
+/**
+ * @param {string} source
+ * @param {number} idx
+ * @returns {number}
+ */
+function skipTrivia(source, idx) {
+  let i = idx;
+  while (i < source.length) {
+    const c = source[i];
+    if (/\s/.test(c)) {
+      i += 1;
+      continue;
+    }
+    if (c === "/" && source[i + 1] === "/") {
+      while (i < source.length && source[i] !== "\n") i += 1;
+      continue;
+    }
+    if (c === "/" && source[i + 1] === "*") {
+      const end = source.indexOf("*/", i + 2);
+      i = end < 0 ? source.length : end + 2;
+      continue;
+    }
+    break;
+  }
+  return i;
+}
+
+// Analyze one branch body: simple when it holds exactly one agent() call
+// and nothing else besides an optional `await`, an optional `NAME =`
+// assignment, and statement trivia. Returns the assigned name (or null for
+// a bare call) — null means the body needs hand translation.
+/**
+ * @param {string} source
+ * @param {number} bodyStart global offset just inside the opening brace
+ * @param {number} bodyEnd global offset of the closing brace
+ * @param {AgentCallFact[]} calls
+ * @returns {{ call: AgentCallFact, target: string | null } | null}
+ */
+function analyzeBranchSide(source, bodyStart, bodyEnd, calls) {
+  const inside = calls.filter((c) => (c.start ?? -1) >= bodyStart && (c.start ?? -1) < bodyEnd);
+  if (inside.length !== 1) return null;
+  const call = inside[0];
+  const prefix = source.slice(bodyStart, call.start ?? bodyStart);
+  const suffix = source.slice((call.closeIdx ?? bodyEnd) + 1, bodyEnd);
+  const pm = /^\s*(?:([A-Za-z_$][\w$]*)\s*=\s*)?(?:await\s+)?$/.exec(prefix);
+  if (!pm) return null;
+  if (!/^\s*;?\s*$/.test(suffix)) return null;
+  return { call, target: pm[1] ?? null };
+}
+
+// Collect top-level `if (cond) { ... } else { ... }` statements whose
+// branches dispatch agent() calls, so the emitter can carry the branch
+// structure instead of flattening both legs unconditionally. Branches
+// inside helpers or loops stay with their enclosing structure; nested
+// branches keep only the outermost (an inner branch makes the outer
+// non-simple, which falls back to the legacy flattening).
+/**
+ * @param {string} source
+ * @param {string} masked
+ * @param {WorkflowFacts} facts
+ * @returns {BranchFact[]}
+ */
+function collectBranches(source, masked, facts) {
+  /** @type {BranchFact[]} */
+  const out = [];
+  const helperRanges = (facts.helpers ?? []).map((h) => ({ start: h.start, end: h.end }));
+  const loopRanges = (facts.loops ?? []).map((l) => ({ start: l.start, end: l.end }));
+  /** @param {{ start: number, end: number }[]} ranges @param {number} pos @returns {boolean} */
+  const inRanges = (ranges, pos) => ranges.some((r) => pos >= r.start && pos <= r.end);
+  const re = /(?<![\w$])if\s*\(/g;
+  let m;
+  while ((m = re.exec(source)) !== null) {
+    if (masked[m.index] === " ") continue;
+    if (inRanges(helperRanges, m.index) || inRanges(loopRanges, m.index)) continue;
+    // An `if` directly following `else` is an `else if` chain link, not a
+    // standalone branch — carrying it alone would drop the outer legs.
+    {
+      const before = source.slice(0, m.index).replace(/(\s|\/\/[^\n]*|\/\*[\s\S]*?\*\/)*$/, "");
+      if (/(^|[^\w$])else$/.test(before)) continue;
+    }
+    const parenOpen = source.indexOf("(", m.index);
+    const parenClose = matchDelim(source, parenOpen, "(", ")");
+    if (parenClose < 0) continue;
+    const tOpen = skipTrivia(source, parenClose + 1);
+    if (source[tOpen] !== "{") continue;
+    const tClose = matchDelim(source, tOpen, "{", "}");
+    if (tClose < 0) continue;
+    const eIdx = skipTrivia(source, tClose + 1);
+    if (masked[eIdx] === " " || !/^else(?![\w$])/.test(source.slice(eIdx))) continue;
+    const eAfter = skipTrivia(source, eIdx + "else".length);
+    // `else if` chains need hand translation — leave them flattened.
+    if (/^if(?![\w$])/.test(source.slice(eAfter))) continue;
+    if (source[eAfter] !== "{") continue;
+    const oClose = matchDelim(source, eAfter, "{", "}");
+    if (oClose < 0) continue;
+    const lineStart = source.lastIndexOf("\n", m.index - 1) + 1;
+    const then = analyzeBranchSide(source, tOpen + 1, tClose, facts.calls);
+    const els = analyzeBranchSide(source, eAfter + 1, oClose, facts.calls);
+    if (!then || !els) continue;
+    const simple = then.target != null && then.target === els.target;
+    out.push({
+      line: lineOf(source, m.index),
+      start: lineStart,
+      end: oClose,
+      cond: source.slice(parenOpen + 1, parenClose).trim(),
+      thenCall: then.call,
+      elseCall: els.call,
+      target: then.target ?? "",
+      simple,
+    });
+  }
+  // Keep outermost branches only; a nested branch is unreachable as its
+  // own event (its calls are either carried by the outer simple branch,
+  // which a nested branch precludes, or flattened with it as before).
+  return out.filter((b) => !out.some((o) => o !== b && b.start >= o.start && b.end <= o.end));
+}
+
+// Scan a top-level return value starting after the `return` keyword: the
+// full balanced expression, not just the first line. Strings, comments, and
+// template bodies are blanked by the codeOnly mask so a `;` or newline
+// inside them never ends the scan; depth tracks nested maps/arrays/calls.
+// Ends at `;` or a newline at depth 0 (unless the value so far ends with a
+// continuation operator), at a closer that belongs to an outer scope, or at
+// end of input.
+/**
+ * @param {string} source
+ * @param {string} masked
+ * @param {number} from index just after the `return` keyword
+ * @returns {string | null}
+ */
+function scanReturnValue(source, masked, from) {
+  let i = from;
+  while (i < source.length && /\s/.test(source[i])) i += 1;
+  if (i >= source.length) return null;
+  let depth = 0;
+  let saw = false;
+  let end = -1;
+  for (let j = i; j < source.length; j += 1) {
+    const m = masked[j];
+    if (m === " " || m === "\n" || m === "\r" || m === "\t") {
+      if ((m === "\n" || m === "\r") && depth === 0 && saw) {
+        const soFar = masked.slice(i, j).trimEnd();
+        if (!/(=>|&&|\|\||\?\?|[+\-*/%&|^?:=,])$/.test(soFar)) {
+          end = j;
+          break;
+        }
+      }
+      continue;
+    }
+    saw = true;
+    if (m === "(" || m === "[" || m === "{") depth += 1;
+    else if (m === ")" || m === "]" || m === "}") {
+      if (depth === 0) {
+        end = j;
+        break;
+      }
+      depth -= 1;
+    } else if (m === ";" && depth === 0) {
+      end = j;
+      break;
+    }
+  }
+  const raw = (end < 0 ? source.slice(i) : source.slice(i, end)).trim();
+  return raw || null;
+}
+
 // Extract canonical facts (the agent request shape) from Claude source.
 // Only syntactic calls count: matches inside comments or string/template
 // text are not call sites (codeOnly masking, like the Muse converter).
@@ -2324,6 +2516,7 @@ export function extractFacts(source) {
     parallels: [],
     consts: [],
     loops: [],
+    branches: [],
     returnSrc: null,
   };
   const masked = codeOnly(source);
@@ -2450,6 +2643,8 @@ export function extractFacts(source) {
       model:
         fieldLiteral(optsBody, "model") ??
         (modelSrc && /^[A-Za-z_$][\w$.]*$/.test(modelSrc.trim()) ? modelSrc.trim() : null),
+      effort: extractFieldExpr(optsBody, "effort"),
+      isolation: extractFieldExpr(optsBody, "isolation"),
       schema: classified.kind === "named" ? (classified.name ?? null) : null,
       schemaKind: classified.kind,
       schemaExpr: classified.kind === "named" ? null : (classified.expr ?? null),
@@ -2500,6 +2695,7 @@ export function extractFacts(source) {
   }
   facts.helpers = collectHelpers(source, masked);
   facts.loops = collectLoops(source, masked);
+  facts.branches = collectBranches(source, masked, facts);
   {
     // Top-level return and hasReturn exclude helper bodies: the workflow
     // result is the top-level return, not a helper's early return.
@@ -2539,9 +2735,7 @@ export function extractFacts(source) {
       break;
     }
     if (found >= 0) {
-      const tail = source.slice(found + "return".length).trimStart();
-      const semi = tail.search(/[;\n]/);
-      facts.returnSrc = semi < 0 ? tail.trim() : tail.slice(0, semi).trim() || null;
+      facts.returnSrc = scanReturnValue(source, masked, found + "return".length);
     } else {
       facts.returnSrc = null;
     }
@@ -2736,6 +2930,18 @@ function grokOptsFor(call, facts, gaps) {
       opts.push(`model: ${rhaiString(call.model)}`);
     }
   }
+  // effort/isolation have no Grok option-map equivalent: flag each use
+  // so the loss is explicit instead of silent.
+  for (const name of /** @type {const} */ (["effort", "isolation"])) {
+    const expr = name === "effort" ? call.effort : call.isolation;
+    if (expr != null) {
+      gaps.push({
+        kind: "options",
+        line: call.line,
+        detail: `${name}: ${expr.trim().slice(0, 60)} has no Grok equivalent — dropped; enforce it by hand`,
+      });
+    }
+  }
   if (call.schema) {
     const defined = (facts.schemas ?? []).some((s) => s.name === call.schema);
     opts.push(`output_schema: ${call.schema}`);
@@ -2784,6 +2990,54 @@ function grokOptsFor(call, facts, gaps) {
     });
   }
   return opts;
+}
+
+// Render one agent() call as a single-line Rhai expression for branch
+// bodies (the multi-line statement form does not nest in an if-expression).
+/**
+ * @param {AgentCallFact} call
+ * @param {WorkflowFacts} facts
+ * @param {Gap[]} gaps
+ * @returns {string}
+ */
+function inlineAgentExpr(call, facts, gaps) {
+  const prompt = jsExprToRhai(call.promptSrc, gaps, call.line);
+  if (call.promptSrc.includes("${")) {
+    gaps.push({
+      kind: "prompt",
+      line: call.line,
+      detail:
+        "prompt interpolation carried with Rhai + and json_encode — verify untrusted values are fenced",
+    });
+  }
+  const opts = grokOptsFor(call, facts, gaps);
+  return `agent(${prompt}, #{ ${opts.join(", ")} })`;
+}
+
+// Emit a simple if/else agent branch as a Rhai if-expression bound to the
+// shared target, so only the taken leg dispatches and the binding the
+// return references is always assigned.
+/**
+ * @param {BranchFact} branch
+ * @param {WorkflowFacts} facts
+ * @param {Gap[]} gaps
+ * @param {{ n: number }} ctr
+ * @returns {string[]}
+ */
+function emitBranchSite(branch, facts, gaps, ctr) {
+  const cond = normalizeExprSyntax(lightFixes(branch.cond), gaps, branch.line, ctr);
+  const thenExpr = inlineAgentExpr(branch.thenCall, facts, gaps);
+  const elseExpr = inlineAgentExpr(branch.elseCall, facts, gaps);
+  gaps.push({
+    kind: "control-flow",
+    line: branch.line,
+    detail: "if/else carried as a Rhai if-expression — verify branch types by hand",
+  });
+  return [
+    `// source line ${branch.line}: if/else carried as Rhai`,
+    `let ${branch.target} = if ${cond} { ${thenExpr} } else { ${elseExpr} };`,
+    "",
+  ];
 }
 
 // Emit one agent() call with its source prompt carried as Rhai.
@@ -3092,14 +3346,20 @@ function convertForHeader(header, gaps, line) {
 
 // Translate a top-level return expression to the complete() argument:
 // object literals become maps (shorthand { report } -> #{ report: report }),
-// other expressions are carried with light fixes.
+// other expressions are carried with light fixes. renames maps a source
+// binding name to the Rhai variable the emitter bound it to (the fallback
+// skeleton renames `const first = await agent(...)` to `let r1`); quoted
+// map keys are strings by rewrite time, so only value positions are remapped.
 /**
  * @param {string} src
  * @param {Gap[]} gaps
+ * @param {Map<string, string>} [renames]
  * @returns {string}
  */
-function translateReturn(src, gaps) {
+function translateReturn(src, gaps, renames = new Map()) {
   const t = src.trim().replace(/;$/, "");
+  /** @type {string} */
+  let out;
   if (t.startsWith("{") && t.endsWith("}")) {
     const inner = t.slice(1, -1);
     const parts = splitTopLevel(inner);
@@ -3116,10 +3376,36 @@ function translateReturn(src, gaps) {
       }
       return pt;
     });
-    return jsSchemaToRhai(`{${mapped.join(", ")}}`);
+    out = jsSchemaToRhai(`{${mapped.join(", ")}}`);
+  } else if (!t) {
+    return '#{ status: "converted" }';
+  } else {
+    out = normalizeExprSyntax(lightFixes(t), gaps, 1);
   }
-  if (!t) return '#{ status: "converted" }';
-  return normalizeExprSyntax(lightFixes(t), gaps, 1);
+  if (renames.size) {
+    out = replaceInCode(out, /[A-Za-z_$][\w$]*/g, (m) => renames.get(m[0]) ?? m[0]);
+    const checkMask = codeOnly(out);
+    for (const [srcName, varName] of renames) {
+      const re = new RegExp(`(?<![\\w$])${srcName}(?![\\w$])`, "g");
+      let m;
+      let leaked = false;
+      while ((m = re.exec(out)) !== null) {
+        if (checkMask[m.index] !== " ") {
+          leaked = true;
+          break;
+        }
+      }
+      if (leaked) {
+        gaps.push({
+          kind: "complete",
+          line: 1,
+          detail: `return references ${srcName} — bound as ${varName} in the Rhai output; remap by hand`,
+        });
+        break;
+      }
+    }
+  }
+  return out;
 }
 
 /**
@@ -3143,7 +3429,8 @@ export function emitGrokFromFacts(
     (facts.helpers ?? []).length > 0 ||
     (facts.loops ?? []).length > 0 ||
     (facts.schemas ?? []).length > 0 ||
-    (facts.argsReads ?? []).length > 0;
+    (facts.argsReads ?? []).length > 0 ||
+    (facts.branches ?? []).some((b) => b.simple);
   out.push(`// Grok Build workflow derived from ${sourceName} ${inputName} via the`);
   out.push("// canonical agent-request form. Helpers, loops, and args reads are");
   out.push("// carried structurally; translate flagged prompts and gaps by hand.");
@@ -3231,6 +3518,13 @@ export function emitGrokFromFacts(
     return { params: m[1].trim(), body: m[2].trim() };
   };
   const emittedConsts = new Set();
+  // Bindings assigned in a carried if/else branch are declared by the
+  // branch itself, so the const loop must not pre-declare them.
+  /** @type {Set<string>} */
+  const branchTargets = new Set(
+    (facts.branches ?? []).filter((b) => b.simple).map((b) => b.target),
+  );
+  for (const t of branchTargets) emittedConsts.add(t);
   for (const c of facts.consts ?? []) {
     if (
       /^[A-Z_][A-Z0-9_]*SCHEMA/.test(c.name) ||
@@ -3238,6 +3532,10 @@ export function emitGrokFromFacts(
     )
       continue;
     if (isDispatchConst(c.expr)) continue;
+    // A null-initialized binding assigned in a carried branch (e.g.
+    // `let picked = null`) is declared by the branch — emitting it here
+    // would produce the invalid `let picked = ();`.
+    if (branchTargets.has(c.name) && /^(null|undefined|void 0)$/.test(c.expr.trim())) continue;
     const arrow = asArrowFn(c.expr);
     if (arrow) {
       let fnBody = arrow.body;
@@ -3287,15 +3585,30 @@ export function emitGrokFromFacts(
   const loopRanges = (facts.loops ?? []).map((l) => ({ start: l.start, end: l.end }));
   /** @param {number} pos @param {{ start: number, end: number }[]} ranges @returns {boolean} */
   const inRanges = (pos, ranges) => ranges.some((r) => pos >= r.start && pos <= r.end);
+  // Ranges of carried if/else branches: calls inside them are emitted as
+  // part of the branch, never as unconditional top-level dispatches.
+  /** @type {{ start: number, end: number }[]} */
+  const branchRanges = (facts.branches ?? [])
+    .filter((b) => b.simple)
+    .map((b) => ({ start: b.start, end: b.end }));
+  /** @param {number} pos @returns {boolean} */
+  const inBranch = (pos) => inRanges(pos, branchRanges);
   /** @type {{ pos: number, kind: string, ref: any }[]} */
   const events = [];
   for (const p of facts.phaseCalls ?? []) {
-    if (inRanges(p.start, helperRanges) || inRanges(p.start, loopRanges)) continue;
+    if (inRanges(p.start, helperRanges) || inRanges(p.start, loopRanges) || inBranch(p.start))
+      continue;
     events.push({ pos: p.start, kind: "phase", ref: p });
   }
   for (const p of facts.logCalls ?? []) {
-    if (inRanges(p.start, helperRanges) || inRanges(p.start, loopRanges)) continue;
+    if (inRanges(p.start, helperRanges) || inRanges(p.start, loopRanges) || inBranch(p.start))
+      continue;
     events.push({ pos: p.start, kind: "log", ref: p });
+  }
+  for (const b of facts.branches ?? []) {
+    if (!b.simple) continue;
+    if (inRanges(b.start, helperRanges) || inRanges(b.start, loopRanges)) continue;
+    events.push({ pos: b.start, kind: "branch", ref: b });
   }
   for (const l of facts.loops ?? []) {
     if (inRanges(l.start, helperRanges)) continue;
@@ -3311,7 +3624,8 @@ export function emitGrokFromFacts(
   }
   for (const c of facts.calls ?? []) {
     const pos = c.start ?? -1;
-    if (pos < 0 || inRanges(pos, helperRanges) || inRanges(pos, loopRanges)) continue;
+    if (pos < 0 || inRanges(pos, helperRanges) || inRanges(pos, loopRanges) || inBranch(pos))
+      continue;
     if (c.inParallel) continue; // emitted inside its parallel job list
     events.push({ pos, kind: "agent", ref: c });
   }
@@ -3319,6 +3633,11 @@ export function emitGrokFromFacts(
 
   let seq = 0;
   let parSeq = 0;
+  // Source binding -> emitted Rhai variable, so complete() references the
+  // renamed bindings (the fallback skeleton emits `let r1`, not the source
+  // `const first` name). Structural flow reuses source names (identity).
+  /** @type {Map<string, string>} */
+  const renames = new Map();
   const hasStructuralFlow = structural && events.length > 0;
   if (!hasStructuralFlow) {
     // Fallback skeleton for sources without recoverable structure
@@ -3326,10 +3645,16 @@ export function emitGrokFromFacts(
     for (const call of facts.calls) {
       if (call.inParallel) continue;
       seq += 1;
-      out.push(...emitAgentCall(call, facts, gaps, `r${seq}`));
+      const varName = `r${seq}`;
+      const srcName = bindingFor(call.start ?? -1);
+      if (srcName && srcName !== varName) renames.set(srcName, varName);
+      out.push(...emitAgentCall(call, facts, gaps, varName));
     }
     for (const p of facts.parallels ?? []) {
       parSeq += 1;
+      const resVar = `panel${parSeq > 1 ? parSeq : ""}`;
+      const srcName = bindingFor(p.start);
+      if (srcName && srcName !== resVar) renames.set(srcName, resVar);
       out.push(...emitParallelSite(p, facts, gaps, parSeq));
     }
     // Calls that only exist inside parallels were already emitted as jobs;
@@ -3382,6 +3707,11 @@ export function emitGrokFromFacts(
         const bound = bindingFor(ev.ref.start);
         out.push(...emitParallelSite(ev.ref, facts, gaps, parSeq, bound ?? undefined));
         if (bound) emittedConsts.add(bound);
+      } else if (ev.kind === "branch") {
+        /** @type {BranchFact} */
+        const b = ev.ref;
+        out.push(...emitBranchSite(b, facts, gaps, stmtCtr));
+        emittedConsts.add(b.target);
       } else if (ev.kind === "agent") {
         seq += 1;
         const bound = bindingFor(ev.ref.start ?? -1);
@@ -3409,7 +3739,7 @@ export function emitGrokFromFacts(
     });
   }
   if (facts.returnSrc) {
-    const ret = translateReturn(facts.returnSrc, gaps);
+    const ret = translateReturn(facts.returnSrc, gaps, renames);
     out.push(`complete(${ret});`);
   } else {
     out.push("// TODO: map the workflow result value (Muse return / Claude return) here.");
@@ -3447,9 +3777,243 @@ function rhaiField(body, name) {
   }
 }
 
+// Find the right-hand-side expression of a top-level Rhai
+// `let`/`const` binding. Scans to the terminating `;` (or newline) at
+// depth 0; delimiters inside strings/comments are already blanked in the
+// mask, so nesting stays balanced. Returns null when unbound.
+/**
+ * @param {string} source
+ * @param {string} masked codeOnly(source)
+ * @param {string} name
+ * @returns {string | null} raw right-hand-side text, or null when unbound
+ */
+function findRhaiBinding(source, masked, name) {
+  const re = new RegExp(`(?<![\\w$.#])(?:let|const)\\s+${name}(?![\\w$])\\s*=`, "g");
+  let m;
+  while ((m = re.exec(source)) !== null) {
+    if (masked[m.index] === " ") continue;
+    const from = source.indexOf("=", m.index) + 1;
+    let depth = 0;
+    let j = from;
+    while (j < source.length) {
+      const c = masked[j];
+      if (c === "(" || c === "[" || c === "{") depth += 1;
+      else if (c === ")" || c === "]" || c === "}") depth -= 1;
+      else if ((c === ";" || c === "\n") && depth === 0) break;
+      j += 1;
+    }
+    return source.slice(from, j).trim() || null;
+  }
+  return null;
+}
+
+// Map Grok-side agent binding names to the `r1..rN` variables the JS
+// emitters assign in call order.
+/**
+ * @param {WorkflowFacts} facts
+ * @returns {Map<string, string>}
+ */
+// The emitted variable for one parallel() fan-out: the Grok-side `let`
+// binding when it is a valid JS identifier, else a synthetic name that
+// cannot collide with the sequential `rN` variables.
+/**
+ * @param {ParallelFact} parallel
+ * @param {number} index
+ * @returns {string}
+ */
+export function grokParallelVar(parallel, index) {
+  const b = (parallel?.binding ?? "").trim();
+  if (/^[A-Za-z_$][\w$]*$/.test(b)) return b;
+  return index === 0 ? "parallelResults" : `parallelResults${index + 1}`;
+}
+
+// Group parallel member calls by their fan-out site. Members carry the
+// site index from extraction (push-built maps live outside the site
+// range, so a range check alone cannot place them); the range check and
+// the single-group fallback only cover facts built without that tag.
+/**
+ * @param {WorkflowFacts} facts
+ * @returns {ParallelGroup[]}
+ */
+export function grokParallelGroups(facts) {
+  const sites = facts.parallels ?? [];
+  /** @type {ParallelGroup[]} */
+  const groups = sites.map((site, index) => ({
+    site,
+    index,
+    varName: grokParallelVar(site, index),
+    members: [],
+  }));
+  for (const call of facts.calls ?? []) {
+    let gi = call.parallelSite ?? -1;
+    if ((gi < 0 || !groups[gi]) && call.inParallel) {
+      if (groups.length === 1) {
+        gi = 0;
+      } else {
+        const pos = call.start ?? -1;
+        gi = groups.findIndex((g) => pos > g.site.openIdx && pos < g.site.closeIdx);
+      }
+    }
+    if (gi >= 0 && groups[gi]) groups[gi]?.members.push(call);
+  }
+  return groups;
+}
+
+/**
+ * @param {WorkflowFacts} facts
+ * @returns {Map<AgentCallFact, ParallelGroup>}
+ */
+function grokMemberGroups(facts) {
+  /** @type {Map<AgentCallFact, ParallelGroup>} */
+  const memberOf = new Map();
+  for (const g of grokParallelGroups(facts)) {
+    for (const m of g.members) memberOf.set(m, g);
+  }
+  return memberOf;
+}
+
+/**
+ * @param {WorkflowFacts} facts
+ * @returns {Map<string, string>}
+ */
+export function grokVarRenames(facts) {
+  /** @type {Map<string, string>} */
+  const renames = new Map();
+  const memberOf = grokMemberGroups(facts);
+  let seq = 0;
+  for (const call of facts.calls ?? []) {
+    const g = memberOf.get(call);
+    if (g) {
+      // A leg inside a fan-out resolves to the grouped result: per-leg
+      // bindings have no sequential variable of their own.
+      if (call.binding && call.binding !== g.varName) renames.set(call.binding, g.varName);
+      continue;
+    }
+    seq += 1;
+    const want = `r${seq}`;
+    if (call.binding && call.binding !== want) renames.set(call.binding, want);
+  }
+  return renames;
+}
+
+// Find the emitted variable for a Grok-side name: a parallel fan-out
+// binding (or a leg binding inside one) maps to the grouped result, a
+// recorded sequential agent binding maps to its `rN`, and an
+// already-sequential `rN` within range passes through (for facts built
+// without binding capture).
+/**
+ * @param {WorkflowFacts} facts
+ * @param {string} name
+ * @param {number} count emitted sequential agent variables
+ * @returns {string | null}
+ */
+export function grokEmittedVar(facts, name, count) {
+  if (name == null) return null;
+  const groups = grokParallelGroups(facts);
+  for (const g of groups) {
+    if (g.site.binding === name) return g.varName;
+    if (g.members.some((m) => m.binding === name)) return g.varName;
+  }
+  const memberOf = grokMemberGroups(facts);
+  let seq = 0;
+  for (const call of facts.calls ?? []) {
+    if (memberOf.has(call)) continue;
+    seq += 1;
+    if (call.binding === name) return `r${seq}`;
+  }
+  const m = /^r(\d+)$/.exec(name);
+  if (m && +m[1] >= 1 && +m[1] <= count) return name;
+  return null;
+}
+
+// Rewrite Grok-side binding names to emitter variables (code only, so
+// string contents and comments keep their text).
+/**
+ * @param {string} expr
+ * @param {Map<string, string>} renames
+ * @returns {string}
+ */
+export function remapGrokNames(expr, renames) {
+  if (!renames.size) return expr;
+  const masked = codeOnly(expr);
+  return expr.replace(
+    /[A-Za-z_$][\w$]*/g,
+    /**
+     * @param {string} m
+     * @param {number} off
+     * @returns {string}
+     */
+    (m, off) => (masked[off] === " " ? m : (renames.get(m) ?? m)),
+  );
+}
+
+// Convert a Rhai map literal to a JS object literal: `#{` becomes `{`
+// (code positions only) and Rhai nil `()` becomes `null` where it cannot
+// be an empty argument list.
+/**
+ * @param {string} expr
+ * @returns {string}
+ */
+export function rhaiMapToJs(expr) {
+  const masked = codeOnly(expr);
+  const braced = expr.replace(
+    /#\{/g,
+    /**
+     * @param {string} m
+     * @param {number} off
+     * @returns {string}
+     */
+    (m, off) => (masked[off] === " " ? m : "{"),
+  );
+  // Quote bare map keys so later renames only touch value positions (a
+  // key that names a binding stays a label) — code positions only.
+  const maskKeys = codeOnly(braced);
+  const keyed = braced.replace(
+    /([,{]\s*)([A-Za-z_$][\w$]*)(\s*:)/g,
+    /**
+     * @param {string} m
+     * @param {string} pre
+     * @param {string} key
+     * @param {string} colon
+     * @param {number} off
+     * @returns {string}
+     */
+    (m, pre, key, colon, off) =>
+      maskKeys[off + pre.length] === " " ? m : `${pre}"${key}"${colon}`,
+  );
+  const mask2 = codeOnly(keyed);
+  return keyed.replace(
+    /\(\s*\)/g,
+    /**
+     * @param {string} m
+     * @param {number} off
+     * @returns {string}
+     */
+    (m, off) => {
+      if (mask2[off] === " ") return m;
+      const prev = keyed.slice(0, off).trimEnd().slice(-1);
+      if (prev === "" || /[:=,[{(!;]/.test(prev)) return "null";
+      return m;
+    },
+  );
+}
+
 // Extract canonical facts (the agent request shape) from Grok source.
 // Prompts are normalized to JS double-quoted string literals when they
 // parse; anything else passes through and is flagged at emit time.
+// Rhai branch/loop keywords the Muse/Claude emitters cannot carry: when
+// none appear in code positions the linear call list is complete and no
+// control-flow gap is warranted. The mask keeps prompt text, comments, and
+// ghost-job lookalikes from tripping the check.
+/**
+ * @param {string} source
+ * @returns {boolean}
+ */
+export function hasRhaiControlFlow(source) {
+  const masked = codeOnly(source);
+  return /(^|[^\w$#])(if|for|while|loop|switch|match)(?![\w$])/m.test(masked);
+}
+
 /**
  * @param {string} source
  * @returns {WorkflowFacts}
@@ -3460,7 +4024,13 @@ export function extractGrokFacts(source) {
     meta: null,
     calls: [],
     parallelSites: 0,
-    hasReturn: /complete\s*\(#/.test(codeOnly(source)),
+    hasReturn: false,
+    returnSrc: null,
+    completeName: null,
+    completeValue: null,
+    schemas: [],
+    parallels: [],
+    hasControlFlow: hasRhaiControlFlow(source),
   };
   const masked = codeOnly(source);
   const metaMatch = source.match(/let\s+meta\s*=\s*#{/);
@@ -3493,7 +4063,7 @@ export function extractGrokFacts(source) {
     if (closeIdx < 0) continue;
     grokSites.push({ start: am.index, openIdx, closeIdx });
   }
-  /** @type {{ start: number, openIdx: number, closeIdx: number }[]} */
+  /** @type {ParallelFact[]} */
   const grokParallels = [];
   {
     const pre = /(?<![\w$.#])parallel\s*\(/g;
@@ -3503,13 +4073,58 @@ export function extractGrokFacts(source) {
       const openIdx = source.indexOf("(", pm.index);
       const closeIdx = matchDelim(source, openIdx, "(", ")");
       if (closeIdx < 0) continue;
-      grokParallels.push({ start: pm.index, openIdx, closeIdx });
+      // The `let` name bound to this fan-out, so the emitter can keep the
+      // grouped result under its Grok name instead of inventing one.
+      const lineStart = source.lastIndexOf("\n", pm.index - 1) + 1;
+      const bindM = /(?:let|const)\s+([A-Za-z_$][\w$]*)\s*=\s*$/.exec(
+        source.slice(lineStart, pm.index),
+      );
+      grokParallels.push({
+        line: lineOf(source, pm.index),
+        start: pm.index,
+        openIdx,
+        closeIdx,
+        inner: source.slice(openIdx + 1, closeIdx),
+        binding: bindM ? (bindM[1] ?? null) : null,
+      });
     }
   }
+  facts.parallels = grokParallels;
   facts.parallelSites = grokParallels.length;
+  // Map consts (`let NAME = #{ ... }`, excluding meta) so emitters can
+  // carry output_schema consts into the target script instead of leaving
+  // a dangling reference. Only names actually referenced downstream are
+  // emitted; the rest (return-value maps and the like) stay out.
+  {
+    const re = /(?:let|const)\s+([A-Za-z_$][\w$]*)\s*=\s*#/g;
+    let m;
+    while ((m = re.exec(source)) !== null) {
+      if (masked[m.index] === " ") continue;
+      const name = m[1] ?? "";
+      if (!name || name === "meta") continue;
+      const hashIdx = source.indexOf("#{", m.index);
+      if (hashIdx < 0 || masked[hashIdx] === " ") continue;
+      if (source.slice(m.index + m[0].length - 1, hashIdx).trim() !== "") continue;
+      const closeIdx = matchDelim(source, hashIdx + 1, "{", "}");
+      if (closeIdx < 0) continue;
+      if ((facts.schemas ?? []).some((s) => s.name === name)) continue;
+      facts.schemas?.push({
+        name,
+        literal: source.slice(hashIdx, closeIdx + 1),
+        line: lineOf(source, hashIdx),
+      });
+    }
+  }
   for (const site of grokSites) {
     const openIdx = site.openIdx;
     const closeIdx = site.closeIdx;
+    // The `let` name bound to this call, so complete(<name>) can map to
+    // the emitted variable even when the Grok side names it freely.
+    const lineStart = source.lastIndexOf("\n", site.start - 1) + 1;
+    const bindM = /(?:let|const)\s+([A-Za-z_$][\w$]*)\s*=\s*$/.exec(
+      source.slice(lineStart, site.start),
+    );
+    const binding = bindM ? bindM[1] : null;
     const args = splitTopLevel(source.slice(openIdx + 1, closeIdx));
     const rawPrompt = (args[0] ?? "").trim();
     let promptSrc = rawPrompt;
@@ -3535,6 +4150,7 @@ export function extractGrokFacts(source) {
       closeIdx: site.closeIdx,
       promptSrc,
       agentType: null,
+      binding,
       label: rhaiField(body, "label"),
       phase: rhaiField(body, "phase"),
       model: rhaiField(body, "model"),
@@ -3544,6 +4160,12 @@ export function extractGrokFacts(source) {
       dynamicOpts: opts == null && args[1] != null ? true : undefined,
       inParallel:
         grokParallels.some((p) => site.start > p.openIdx && site.start < p.closeIdx) || undefined,
+      parallelSite: (() => {
+        const idx = grokParallels.findIndex(
+          (p) => site.start > p.openIdx && site.start < p.closeIdx,
+        );
+        return idx >= 0 ? idx : undefined;
+      })(),
     });
   }
   // Parallel job maps dispatch agents without an agent() call, so extract
@@ -3553,9 +4175,10 @@ export function extractGrokFacts(source) {
    * Parse one #{ ... } job map at the given source index into a call fact.
    * @param {string} mapSrc source slice starting at the # of the map
    * @param {number} at absolute index of the map in the source
+   * @param {number} siteIdx index of the parallel() site the map feeds
    * @returns {void}
    */
-  const pushJobMap = (mapSrc, at) => {
+  const pushJobMap = (mapSrc, at, siteIdx) => {
     const oOpen = mapSrc.indexOf("{");
     const oClose = matchDelim(mapSrc, oOpen, "{", "}");
     const innerBody = oClose > 0 ? mapSrc.slice(oOpen + 1, oClose) : mapSrc.slice(oOpen + 1);
@@ -3592,9 +4215,10 @@ export function extractGrokFacts(source) {
       schemaInline: schemaSrc && !schemaIdent ? true : undefined,
       capability: strField("capability_mode"),
       inParallel: true,
+      parallelSite: siteIdx,
     });
   };
-  for (const site of grokParallels) {
+  grokParallels.forEach((site, siteIdx) => {
     const inner = source.slice(site.openIdx + 1, site.closeIdx).trim();
     if (inner.startsWith("[")) {
       // Scan the masked source so commented-out maps and #{ inside
@@ -3609,7 +4233,7 @@ export function extractGrokFacts(source) {
         const oClose = matchDelim(source, at + 1, "{", "}");
         if (oClose < 0 || oClose > site.closeIdx) continue;
         coveredUntil = oClose + 1;
-        pushJobMap(source.slice(at, oClose + 1), at);
+        pushJobMap(source.slice(at, oClose + 1), at, siteIdx);
       }
     } else if (/^[A-Za-z_$][\w$]*$/.test(inner)) {
       // Only pushes after the list's last assignment belong to it; the
@@ -3627,10 +4251,57 @@ export function extractGrokFacts(source) {
         const hashIdx = masked.indexOf("#{", pm.index);
         const oClose = matchDelim(source, hashIdx + 1, "{", "}");
         if (oClose < 0) continue;
-        pushJobMap(source.slice(hashIdx, oClose + 1), hashIdx);
+        pushJobMap(source.slice(hashIdx, oClose + 1), hashIdx, siteIdx);
+      }
+    }
+  });
+  facts.calls.sort((a, b) => (a.start ?? 0) - (b.start ?? 0));
+  // Terminal complete(): any expression form counts as a return — a bare
+  // `complete(result)` included, not just `complete(#{...})`. The raw
+  // argument rides in returnSrc; a bare identifier resolves through
+  // `let`/`const` bindings (following aliases) into completeName (the
+  // final name) and completeValue (its bound expression, or null).
+  {
+    const re = /(?<![\w$.#])complete\s*\(/g;
+    let m;
+    let last = -1;
+    while ((m = re.exec(source)) !== null) {
+      if (masked[m.index] === " ") continue;
+      last = m.index;
+    }
+    facts.hasReturn = last >= 0;
+    if (last >= 0) {
+      const openIdx = source.indexOf("(", last);
+      const closeIdx = matchDelim(source, openIdx, "(", ")");
+      const arg = closeIdx > 0 ? source.slice(openIdx + 1, closeIdx).trim() : "";
+      facts.returnSrc = arg || null;
+      if (arg && /^[A-Za-z_$][\w$]*$/.test(arg)) {
+        let cur = arg;
+        /** @type {Set<string>} */
+        const seen = new Set();
+        /** @type {string | null} */
+        let expr = null;
+        let cyclic = false;
+        for (let hop = 0; hop < 10; hop += 1) {
+          if (seen.has(cur)) {
+            cyclic = true;
+            break;
+          }
+          seen.add(cur);
+          const rhs = findRhaiBinding(source, masked, cur);
+          if (rhs == null) break;
+          const t = rhs.trim();
+          if (/^[A-Za-z_$][\w$]*$/.test(t)) {
+            cur = t;
+            continue;
+          }
+          expr = t;
+          break;
+        }
+        facts.completeName = cyclic ? null : cur;
+        facts.completeValue = cyclic ? null : expr;
       }
     }
   }
-  facts.calls.sort((a, b) => (a.start ?? 0) - (b.start ?? 0));
   return facts;
 }

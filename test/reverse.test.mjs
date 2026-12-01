@@ -149,11 +149,51 @@ test("grok->muse: labels pass through, read-only and schema need review", () => 
   assert.doesNotMatch(code, /export default async function workflow\(host\)/);
   assert.doesNotMatch(code, /^\s*export\b/m);
   assert.match(code, /agent\(\{ input: "First prompt", label: "first", phase: "Bootstrap" \}\)/);
-  assert.match(code, /^return \{ status: "converted", ref: r1, text: "converted" \};/m);
+  assert.match(
+    code,
+    /^return \{ status: "converted", ref: r1, text: "converted", \.\.\.\{ "status": "done" \} \};/m,
+  );
   assert.ok(gaps.some((g) => g.kind === "meta"));
   assert.ok(gaps.some((g) => g.kind === "capability"));
-  assert.ok(gaps.some((g) => g.kind === "control-flow"));
+  assert.ok(!gaps.some((g) => g.kind === "control-flow"));
   assert.ok(!gaps.some((g) => g.kind === "return"));
+});
+
+test("grok->muse/claude: linear scripts carry no control-flow gap", () => {
+  const src = [
+    'let meta = #{ name: "edge-commented-parallel", description: "Commented-out parallel job map must not appear", when_to_use: "Edge test only", phases: [#{ title: "Bootstrap" }] };',
+    'let RESULT_SCHEMA = #{ "type": "object", "required": ["status"], "properties": #{ "status": #{ "type": "string" } } };',
+    'phase("Bootstrap");',
+    '// parallel([#{ prompt: "ghost prompt should never run", label: "ghost", capability_mode: "all", output_schema: RESULT_SCHEMA }])',
+    'let r1 = agent("Notify the team if the build is green", #{ label: "real", capability_mode: "all", output_schema: RESULT_SCHEMA });',
+    "complete(#{ result: r1 });",
+    "",
+  ].join("\n");
+  const facts = extractGrokFacts(src);
+  assert.equal(facts.hasControlFlow, false);
+  const muse = emitMuseFromFacts(facts, { inputName: "03-commented-parallel.rhai" });
+  assert.ok(!muse.gaps.some((g) => g.kind === "control-flow"));
+  const claude = emitClaudeFromFacts(facts, { inputName: "03-commented-parallel.rhai" });
+  assert.ok(!claude.gaps.some((g) => g.kind === "control-flow"));
+});
+
+test("grok->muse/claude: branched scripts keep the control-flow gap", () => {
+  const src = [
+    'let meta = #{ name: "branched", description: "d", when_to_use: "w", phases: [#{ title: "Bootstrap" }] };',
+    'phase("Bootstrap");',
+    'let r1 = agent("First", #{ label: "first" });',
+    'if mode == "fast" {',
+    '  let r2 = agent("Second", #{ label: "second" });',
+    "}",
+    "complete(#{ result: r1 });",
+    "",
+  ].join("\n");
+  const facts = extractGrokFacts(src);
+  assert.equal(facts.hasControlFlow, true);
+  const muse = emitMuseFromFacts(facts, { inputName: "branched.rhai" });
+  assert.ok(muse.gaps.some((g) => g.kind === "control-flow"));
+  const claude = emitClaudeFromFacts(facts, { inputName: "branched.rhai" });
+  assert.ok(claude.gaps.some((g) => g.kind === "control-flow"));
 });
 
 test("muse body->claude: choke unwrapped, shims stripped, meta restored", () => {
@@ -269,6 +309,67 @@ test("muse body facts: choke-routed calls recover prompt and options", () => {
   assert.equal(facts.calls[0].agentType, "bg-fix");
 });
 
+test("grok->muse/claude: complete(result) variable resolves, no false no-complete gap", () => {
+  const src = [
+    'let meta = #{ name: "edge-complete-var", description: "complete(result) with plain variable", when_to_use: "Edge test only", phases: [#{ title: "Bootstrap" }] };',
+    'let RESULT_SCHEMA = #{ "type": "object", "required": ["status"], "properties": #{ "status": #{ "type": "string" } } };',
+    'phase("Bootstrap");',
+    'let r1 = agent("Produce the final audit result", #{ label: "worker", capability_mode: "all", output_schema: RESULT_SCHEMA });',
+    'let result = #{ worker: r1, status: "done" };',
+    "complete(result);",
+    "",
+  ].join("\n");
+  const facts = extractGrokFacts(src);
+  assert.equal(facts.hasReturn, true);
+  const muse = emitMuseFromFacts(facts, { inputName: "07-complete-var.rhai" });
+  assert.match(muse.code, /"worker": r1/);
+  assert.match(muse.code, /"status": "done"/);
+  assert.doesNotMatch(muse.code, /TODO: map the Grok complete\(\) value here/);
+  assert.ok(!muse.gaps.some((g) => g.kind === "return"));
+  const claude = emitClaudeFromFacts(extractGrokFacts(src), {
+    inputName: "07-complete-var.rhai",
+  });
+  assert.match(claude.code, /"worker": r1/);
+  assert.match(claude.code, /"status": "done"/);
+  assert.doesNotMatch(claude.code, /TODO: map the Grok complete\(\) value here/);
+  assert.ok(!claude.gaps.some((g) => g.kind === "return"));
+});
+
+test("grok->muse/claude: parallel job lists become one fan-out with carried schema", () => {
+  const src = [
+    'let meta = #{ name: "edge-push-parallel", description: "Push-built parallel job list", when_to_use: "Edge test only", phases: [#{ title: "Bootstrap" }] };',
+    'let RESULT_SCHEMA = #{ "type": "object", "required": ["status"], "properties": #{ "status": #{ "type": "string" } } };',
+    'phase("Bootstrap");',
+    "let jobs = [];",
+    'jobs.push(#{ prompt: "Audit alpha module for defects", label: "alpha", capability_mode: "read-only", output_schema: RESULT_SCHEMA });',
+    'jobs.push(#{ prompt: "Audit beta module for defects", label: "beta", capability_mode: "all", output_schema: RESULT_SCHEMA });',
+    "let pair = parallel(jobs);",
+    "complete(#{ pair: pair });",
+    "",
+  ].join("\n");
+  const facts = extractGrokFacts(src);
+  assert.equal(facts.parallelSites, 1);
+  assert.equal(facts.calls.filter((c) => c.inParallel).length, 2);
+  const claude = emitClaudeFromFacts(facts, { inputName: "01-push-parallel.rhai" });
+  assert.match(claude.code, /const RESULT_SCHEMA = \{/);
+  assert.match(
+    claude.code,
+    /const pair = await parallel\(\[\(\) => agent\("Audit alpha module for defects", \{ label: "alpha", schema: RESULT_SCHEMA \}\), \(\) => agent\("Audit beta module for defects", \{ label: "beta", schema: RESULT_SCHEMA \}\)\]\)/,
+  );
+  assert.doesNotMatch(claude.code, /const r1 = await agent/);
+  assert.doesNotMatch(claude.code, /TODO: rebuild each parallel\(\) fan-out/);
+  assert.doesNotMatch(claude.code, /TODO: map the Grok complete\(\) value here/);
+  assert.ok(!claude.gaps.some((g) => g.kind === "parallel"));
+  assert.ok(!claude.gaps.some((g) => g.kind === "schema"));
+  const muse = emitMuseFromFacts(facts, { inputName: "01-push-parallel.rhai" });
+  assert.match(muse.code, /const RESULT_SCHEMA = \{/);
+  assert.match(muse.code, /const pair = await parallel\(\[\(\) => agent\(\{/);
+  assert.match(muse.code, /input: "Audit alpha module for defects"/);
+  assert.match(muse.code, /input: "Audit beta module for defects"/);
+  assert.doesNotMatch(muse.code, /const r1 = await agent/);
+  assert.ok(!muse.gaps.some((g) => g.kind === "parallel"));
+});
+
 test("grok->claude: meta synthesized, calls lowered, result returned", () => {
   const facts = extractGrokFacts(GROK_SRC);
   const { code, gaps } = emitClaudeFromFacts(facts, { inputName: "flow.rhai" });
@@ -279,7 +380,7 @@ test("grok->claude: meta synthesized, calls lowered, result returned", () => {
     code,
     /const r1 = await agent\("First prompt", \{ label: "first", phase: "Bootstrap" \}\);/,
   );
-  assert.match(code, /return \{ result: r1 \};/);
+  assert.match(code, /return \{ result: \{ "status": "done" \} \};/);
   assert.ok(gaps.some((g) => g.kind === "capability"));
   assert.ok(!gaps.some((g) => g.kind === "return"));
 });

@@ -11,8 +11,9 @@ import { join } from "node:path";
 import vm from "node:vm";
 import {
   MUSE_AGENT_TYPES,
-  SCHEMA_KEYWORDS_BAD,
   codeOnly,
+  maskHelperBodies,
+  findRejectedSchemaKeys,
   collectAgentTypes,
   collectSchemaConsts,
   lineOf,
@@ -236,7 +237,9 @@ function checkShared(source, masked, agentSites, unclosed, errors, warnings, req
       hint: "Chunk rounds across runs so one failure does not sink the batch.",
     });
   }
-  if (requireReturn && !/^\s*return\b/m.test(masked)) {
+  // Helper-scoped returns are not the workflow result — only a
+  // top-level return satisfies the terminal-return check.
+  if (requireReturn && !/^\s*return\b/m.test(maskHelperBodies(source, masked))) {
     errors.push({
       severity: "error",
       code: "E_NO_RETURN",
@@ -282,13 +285,11 @@ function checkAgentFiles(source, agentsDir, warnings) {
  * @returns {void}
  */
 function checkSchemaLiteral(literal, name, line, errors) {
+  // Field names directly under `properties:` whose value is a schema
+  // object are data, not keywords — findRejectedSchemaKeys exempts them,
+  // mirroring the converter's stripper so verify and convert agree.
   const masked = codeOnly(literal);
-  const bad = [];
-  if (/(^|[^\w$])description\s*:\s*['"`]/.test(masked)) bad.push("description");
-  if (/(^|[^\w$])title\s*:\s*['"`]/.test(masked)) bad.push("title");
-  for (const kw of SCHEMA_KEYWORDS_BAD) {
-    if (new RegExp(`(^|[^\\w$])${kw.replace("$", "\\$")}\\s*:`).test(masked)) bad.push(kw);
-  }
+  const bad = findRejectedSchemaKeys(literal);
   for (const key of bad) {
     errors.push({
       severity: "error",
@@ -764,7 +765,8 @@ export function verifyMuse(source, { agentsDir = null } = {}) {
     }
   }
 
-  const retMatch = /^\s*return\b/m.exec(masked);
+  const maskedTop = maskHelperBodies(source, masked);
+  const retMatch = /^\s*return\b/m.exec(maskedTop);
   if (!retMatch) {
     errors.push({
       severity: "error",
@@ -775,7 +777,7 @@ export function verifyMuse(source, { agentsDir = null } = {}) {
     });
   } else {
     const retIdx = retMatch.index;
-    const tail = masked.slice(retIdx, retIdx + 400);
+    const tail = maskedTop.slice(retIdx, retIdx + 400);
     if (/\{\s*[^}]*\}/.test(tail) && !/status\s*:/.test(tail)) {
       warnings.push({
         severity: "warning",
@@ -1004,6 +1006,43 @@ export function verifyGrok(source) {
       message: "no complete() carrying the result",
       hint: "End the run with complete(#{ ... }).",
     });
+  }
+
+  // The terminal complete() must parse: a truncated return lowering (e.g.
+  // complete({);) is balanced nowhere and would fail the runner preflight.
+  const completeCalls = collectCalls(source, masked, "complete");
+  for (const line of completeCalls.unclosed) {
+    errors.push({
+      severity: "error",
+      code: "E_SYNTAX",
+      line,
+      message: "unbalanced parentheses in complete() call",
+      hint: "Close the argument list — the file cannot run until it parses.",
+    });
+  }
+  for (const site of completeCalls.sites) {
+    const inner = source.slice(site.openIdx + 1, site.closeIdx);
+    const innerMasked = codeOnly(inner);
+    let bad = false;
+    for (let k = 0; k < inner.length; k += 1) {
+      if (innerMasked[k] === " ") continue;
+      const ch = inner[k];
+      if (ch !== "{" && ch !== "[" && ch !== "(") continue;
+      const closer = ch === "{" ? "}" : ch === "[" ? "]" : ")";
+      if (matchDelim(inner, k, ch, closer) < 0) {
+        bad = true;
+        break;
+      }
+    }
+    if (bad) {
+      errors.push({
+        severity: "error",
+        code: "E_SYNTAX",
+        line: site.line,
+        message: "unbalanced delimiters in complete() call",
+        hint: "Balance the #{ ... } map (or value) inside complete(...) — carry the full return expression.",
+      });
+    }
   }
 
   for (const { re, label } of JS_SYNTAX) {

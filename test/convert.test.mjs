@@ -12,6 +12,7 @@ import {
   collectAgentTypes,
 } from "../src/convert.mjs";
 import { emitGrok, extractFacts } from "../src/grok.mjs";
+import { verifyClaude, verifyGrok, verifyMuse } from "../src/verify.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const sample = readFileSync(join(here, "fixtures", "sample.workflow.js.txt"), "utf8");
@@ -74,6 +75,90 @@ test("grok: meta and agent calls lower to Rhai", () => {
   assert.match(code, /capability_mode: "read-only"/); // readonly-reviewer
   assert.match(code, /output_schema: RESULT_SCHEMA/);
   assert.match(code, /complete\(#\{[^}]*first[^}]*pair[^}]*\}\);/);
+});
+
+test("grok: multiline return lowers to a balanced complete() with renamed bindings", () => {
+  const src = [
+    "export const meta = {",
+    '  name: "c1-multiline-return",',
+    '  description: "Multiline top-level return object",',
+    '  whenToUse: "edge test",',
+    '  phases: [{ title: "Work", detail: "do work" }],',
+    "};",
+    'const first = await agent("Do first thing", { label: "first" });',
+    'const second = await agent("Do second thing", { label: "second" });',
+    "return {",
+    '  status: "ok",',
+    '  summary: "both done",',
+    "  first: first,",
+    "  second: second,",
+    "  count: 2",
+    "};",
+  ].join("\n");
+  const { code, gaps } = emitGrok(src, { inputName: "c1-multiline-return.js" });
+  assert.match(
+    code,
+    /complete\(#\{"status": "ok", "summary": "both done", "first": r1, "second": r2, "count": 2\}\);/,
+  );
+  assert.doesNotMatch(code, /"first": first/);
+  assert.doesNotMatch(code, /complete\(\{\);/);
+  assert.ok(!gaps.some((g) => g.kind === "complete"));
+  assert.equal(verifyGrok(code).ok, true);
+});
+
+test("grok: if/else agent branches lower to a conditional, never `= ();`", () => {
+  const src = [
+    "export const meta = {",
+    '  name: "c5-nested-control",',
+    '  description: "Agent inside if/else",',
+    '  whenToUse: "edge test",',
+    '  phases: [{ title: "Work", detail: "do work" }],',
+    "};",
+    'const mode = args ? args.mode : "fast";',
+    "let picked = null;",
+    'if (mode === "fast") {',
+    '  picked = await agent("Fast path task", { label: "fast" });',
+    "} else {",
+    '  picked = await agent("Slow path task", { label: "slow" });',
+    "}",
+    'return { status: "ok", picked: picked };',
+  ].join("\n");
+  const { code, gaps } = emitGrok(src, { inputName: "c5-nested-control.js" });
+  assert.doesNotMatch(code, /= \(\);/);
+  assert.match(code, /let picked = if mode == "fast"/);
+  assert.match(code, /agent\(\s*"Fast path task"/);
+  assert.match(code, /agent\(\s*"Slow path task"/);
+  assert.doesNotMatch(code, /let r1 = agent\(/);
+  assert.doesNotMatch(code, /let r2 = agent\(/);
+  assert.ok(
+    gaps.some((g) => g.kind === "control-flow" && /if\/else/.test(g.detail)),
+    "expected a precise if/else control-flow gap",
+  );
+  assert.equal(verifyGrok(code).ok, true);
+});
+
+test("grok: effort/isolation with no Grok equivalent are flagged, not dropped", () => {
+  const src = [
+    "export const meta = {",
+    '  name: "effort-isolation",',
+    '  description: "Agent with effort and isolation options",',
+    '  whenToUse: "Edge test",',
+    '  phases: [{ title: "Work", detail: "do work" }],',
+    "};",
+    'phase("Work");',
+    'const r = await agent("Do the thing carefully", { label: "one", effort: "high", isolation: "worktree" });',
+    'const s = await agent("Other thing", { label: "two", effort: "low", isolation: "remote" });',
+    "return { r, s };",
+  ].join("\n");
+  const { code, gaps } = emitGrok(src, { inputName: "c3-effort-isolation.js" });
+  const optGaps = gaps.filter((g) => g.kind === "options");
+  assert.equal(optGaps.length, 4);
+  assert.ok(optGaps.some((g) => /effort/.test(g.detail) && /high/.test(g.detail)));
+  assert.ok(optGaps.some((g) => /isolation/.test(g.detail) && /worktree/.test(g.detail)));
+  assert.ok(optGaps.some((g) => /effort/.test(g.detail) && /low/.test(g.detail)));
+  assert.ok(optGaps.some((g) => /isolation/.test(g.detail) && /remote/.test(g.detail)));
+  assert.ok(!/(?:effort|isolation)\s*:/.test(code));
+  assert.equal(verifyGrok(code).ok, true);
 });
 
 test("grok: interpolated prompt and parallel are flagged", () => {
@@ -161,6 +246,71 @@ test("non-meta exports are stripped so the wrapped body compiles", async () => {
     "async function __muse_workflow(agent, parallel, phase, log, pipeline, args, budget) {\n" +
     `${code}\n}`;
   vm.compileFunction(wrapped, []);
+});
+
+test("E2: fields named pattern/format/minimum under properties: are not schema issues", () => {
+  const src = [
+    'export const meta = { name: "edge", description: "d", whenToUse: "w", phases: [] };',
+    "const RESULT_SCHEMA = {",
+    '  type: "object",',
+    '  required: ["pattern"],',
+    "  properties: {",
+    '    pattern: { type: "string" },',
+    '    format: { type: "string" },',
+    '    minimum: { type: "number" },',
+    "  },",
+    "};",
+    'const r = await agent("Report the fields.", { label: "x", schema: RESULT_SCHEMA });',
+    "return { r };",
+  ].join("\n");
+  const { code, report } = convert(src, { inputName: "02-keyword-named-fields.js" });
+  const schema = report.schemas.find((s) => s.name === "RESULT_SCHEMA");
+  assert.ok(schema);
+  assert.deepEqual(schema.issues, []);
+  assert.ok(!report.gaps.some((g) => g.kind === "schema"));
+  // The converted output keeps the fields and must verify clean.
+  assert.match(code, /pattern: \{ type: "string" \}/);
+  const checked = verifyMuse(code);
+  assert.ok(!checked.errors.some((e) => e.code === "E_SCHEMA"));
+});
+
+test("E4: inline agent() schemas are stripped, preserved, and size-checked", () => {
+  const small = [
+    'export const meta = { name: "edge", description: "d", whenToUse: "w", phases: [] };',
+    "const r = await agent('Score the thing.', { label: 'score',",
+    "  schema: { type: 'object', required: ['score'],",
+    "    properties: { score: { type: 'integer', description: 'the score', minimum: 0 } } } });",
+    "return { r };",
+  ].join("\n");
+  const { code, report } = convert(small, { inputName: "01-inline-desc-minimum.js" });
+  // The executable inline schema is clean; rejected keys survive only as
+  // data in the wfport:preserve block.
+  const at = code.indexOf("await agent(");
+  assert.ok(at >= 0);
+  assert.doesNotMatch(code.slice(at), /the score/);
+  assert.doesNotMatch(code.slice(at), /minimum/);
+  assert.ok(report.preserved.some((e) => e.schema === "inline schema" && e.key === "description"));
+  assert.ok(report.preserved.some((e) => e.schema === "inline schema" && e.key === "minimum"));
+  assert.ok(
+    report.gaps.some((g) => g.kind === "schema" && /inline schema.*removed/.test(g.detail)),
+  );
+  const checked = verifyMuse(code);
+  assert.ok(!checked.errors.some((e) => e.code === "E_SCHEMA"));
+
+  // An inline schema over 4 KiB cannot go clean: the report carries the gap.
+  const fields = Array.from({ length: 200 }, (_, i) => `f${i}: { type: 'string' }`).join(", ");
+  const big = [
+    'export const meta = { name: "edge", description: "d", whenToUse: "w", phases: [] };',
+    `const r = await agent('Do big thing.', { label: 'x', schema: { type: 'object', properties: { ${fields} } } });`,
+    "return { r };",
+  ].join("\n");
+  const bigReport = convert(big, { inputName: "05-large-inline.js" }).report;
+  const inline = bigReport.schemas.find((s) => s.name === "inline schema");
+  assert.ok(inline);
+  assert.ok(inline.issues.some((i) => /4 KiB/.test(i)));
+  assert.ok(
+    bigReport.gaps.some((g) => g.kind === "schema" && /inline schema.*4 KiB/.test(g.detail)),
+  );
 });
 
 test("dispatch sanitizes schemas at runtime, whatever built them", () => {
@@ -360,9 +510,9 @@ test("toil-shape: fragments, notes, titles, dynamic types, model pin, mcp", () =
   const dispatches = [...code.matchAll(/museDispatchArgs\(/g)].length;
   assert.ok(dispatches >= 6);
   assert.equal([...code.matchAll(/\.then\(museResult\)/g)].length, dispatches);
-  // Fragment + schema descriptions stripped, notes dropped, titles kept.
+  // Fragment + schema descriptions stripped; field names (titles, notes) kept.
   assert.match(code, /const INHERITED_PROPERTY = \{\s*type: "boolean",\s*\};/);
-  assert.doesNotMatch(code, /notes: \{ type/);
+  assert.match(code, /notes: \{ type: "string" \}/);
   assert.match(code, /title: \{ type: "string" \}/);
   assert.doesNotMatch(code, /description: "One line for the manifest/);
   const values = report.agentTypes.map((a) => a.value).sort();
@@ -547,6 +697,33 @@ test("conditional-required descriptions and stripped constraints are named gaps"
   );
 });
 
+test("root-level schema keys name the schema once", () => {
+  const src = [
+    'export const meta = { name: "s", description: "d", whenToUse: "w", phases: [] };',
+    "const RESULT_SCHEMA = {",
+    '  type: "object",',
+    '  required: ["item"],',
+    "  properties: {",
+    '    item: { $ref: "#/definitions/item" },',
+    '    extra: { type: "object", additionalProperties: { type: "string" } },',
+    "  },",
+    "  additionalProperties: false,",
+    "};",
+    'const r = await agent("Fetch item.", { label: "x", schema: RESULT_SCHEMA });',
+    "return { r };",
+  ].join("\n");
+  const { report } = convert(src, { inputName: "07-ref-additional.js" });
+  assert.ok(
+    !report.gaps.some((g) => /RESULT_SCHEMA\.RESULT_SCHEMA/.test(g.detail)),
+    "root gap must not repeat the schema name",
+  );
+  assert.ok(
+    report.gaps.some(
+      (g) => g.kind === "schema-constraint" && /RESULT_SCHEMA\.additionalProperties/.test(g.detail),
+    ),
+  );
+});
+
 test("every agent-file tool cap is a named gap, not only the reviewer's", () => {
   const src = [
     'export const meta = { name: "s", description: "d", whenToUse: "w", phases: [] };',
@@ -680,13 +857,17 @@ test("stripSchemaProps keeps field names and runtime notes", () => {
       "}",
     ].join("\n"),
   );
-  assert.deepEqual(removed, { description: 1, title: 0, notes: 1, constraints: 0 });
+  assert.deepEqual(removed, { description: 1, title: 0, notes: 0, constraints: 0 });
   assert.match(text, /title: \{ type: "string" \}/);
   assert.match(text, /note: \{ type: "string" \}/);
-  assert.doesNotMatch(text, /notes: \{ type/);
+  assert.match(text, /notes: \{ type: "string" \}/);
   assert.doesNotMatch(text, /description/);
   const kept = stripSchemaProps('`x`; const r = { notes: value ? "a" : "b" };');
   assert.deepEqual(kept.removed, { description: 0, title: 0, notes: 0, constraints: 0 });
+  // A genuine schema-level notes key is still stripped.
+  const dropped = stripSchemaProps('{ type: "object", notes: { text: "freeform" } }');
+  assert.equal(dropped.removed.notes, 1);
+  assert.doesNotMatch(dropped.text, /notes/);
 });
 
 test("stripSchemaProps removes rejected constraint keys but keeps keyword-named fields", () => {
@@ -709,6 +890,109 @@ test("stripSchemaProps removes rejected constraint keys but keeps keyword-named 
   assert.doesNotMatch(text, /minimum|anyOf|format:|additionalProperties/);
   assert.match(text, /issue: \{ type: "integer"\s*\}/);
   assert.match(text, /pattern: \{ type: "string" \}/);
+});
+
+test("E1: enum values containing ', description:' text survive stripping byte-identical", () => {
+  const src = [
+    "export const meta = { name: 's', description: 'd', whenToUse: 'w', phases: [] };",
+    "const RESULT_SCHEMA = {",
+    '  type: "object",',
+    '  required: ["status"],',
+    "  properties: {",
+    '    status: { type: "string", enum: ["a, description: \'x\'", "plain"] },',
+    '    label: { type: "string", description: "real description here", enum: ["one, description: \'y\'", "two"] },',
+    "  },",
+    "};",
+    "const r = await agent('Classify.', { label: 'x', schema: RESULT_SCHEMA });",
+    "return { r };",
+  ].join("\n");
+  const { code } = convert(src, { inputName: "06-enum-literal-description.js" });
+  assert.match(code, /"a, description: 'x'"/);
+  assert.match(code, /"one, description: 'y'"/);
+  // The genuine key is stripped from the executable schema (it survives only
+  // as data in the wfport:preserve comment block for round-trip restore).
+  assert.doesNotMatch(code.slice(code.indexOf("const RESULT_SCHEMA")), /real description here/);
+});
+
+test("E3: field named notes inside properties: survives while required lists it", () => {
+  const src = [
+    "export const meta = { name: 's', description: 'd', whenToUse: 'w', phases: [] };",
+    "const RESULT_SCHEMA = {",
+    '  type: "object",',
+    '  required: ["notes", "status"],',
+    "  properties: {",
+    '    notes: { type: "string" },',
+    '    status: { type: "string", enum: ["ok", "bad"] },',
+    "  },",
+    "};",
+    "const r = await agent('Give notes and status.', { label: 'x', schema: RESULT_SCHEMA });",
+    "return { r };",
+  ].join("\n");
+  const { code, report } = convert(src, { inputName: "04-notes-required.js" });
+  // The field name under properties: is data and is kept, so required stays
+  // satisfiable; nothing is stripped, so no schema gap and no preserve block.
+  assert.match(code, /notes: \{ type: "string" \}/);
+  assert.match(code, /required: \["notes", "status"\]/);
+  assert.deepEqual(report.schemas[0]?.issues, []);
+  assert.ok(!report.gaps.some((g) => g.kind === "schema" && /notes/.test(g.detail)));
+  assert.deepEqual(report.preserved, []);
+});
+
+test("E6: meta rewrite tolerates whitespace and scopes name: to the meta object", () => {
+  const spaced = [
+    "export  const  meta  =  {",
+    '  name: "whitespace-meta",',
+    '  description: "Meta with extra whitespace",',
+    '  whenToUse: "Edge test",',
+    '  phases: [{ title: "Work", detail: "do work" }],',
+    "};",
+    'const r = await agent("Do the thing", { label: "one" });',
+    "return { r };",
+  ].join("\n");
+  const spacedOut = convert(spaced, { inputName: "c1-meta-whitespace.js" });
+  assert.match(
+    spacedOut.code,
+    /^const meta \/\* Muse: name\/description move to the Workflow launch \*\/ = \{$/m,
+  );
+  assert.doesNotMatch(spacedOut.code, /\*\/ta  =  \{/);
+  assert.equal(spacedOut.report.metaName, "whitespace-meta");
+
+  const newlines = [
+    "export",
+    "  const",
+    "  meta = {",
+    '  name: "nl-meta",',
+    '  description: "d",',
+    '  whenToUse: "w",',
+    "  phases: [],",
+    "};",
+    'const r = await agent("hi", {label:"x"});',
+    "return {r};",
+  ].join("\n");
+  const newlinesOut = convert(newlines, { inputName: "c1b-meta-newlines.js" });
+  assert.match(
+    newlinesOut.code,
+    /^const meta \/\* Muse: name\/description move to the Workflow launch \*\/ = \{$/m,
+  );
+  assert.doesNotMatch(newlinesOut.code, /\*\/meta = \{/);
+  assert.equal(newlinesOut.report.metaName, "nl-meta");
+
+  const noName = [
+    "export const meta = {",
+    '  description: "No name here",',
+    '  whenToUse: "Edge test",',
+    '  phases: [{ title: "Work", detail: "do work" }],',
+    "};",
+    'const opts = { name: "unrelated-thing", label: "keep" };',
+    'phase("Work");',
+    'const r = await agent("Do the thing", opts);',
+    'const s = await agent("Other", { name: "something", label: "two" });',
+    "return { r, s };",
+  ].join("\n");
+  const noNameOut = convert(noName, { inputName: "c2-meta-no-name.js" });
+  assert.equal(noNameOut.report.metaName, null);
+  assert.ok(noNameOut.report.gaps.some((g) => g.kind === "meta"));
+  assert.doesNotMatch(noNameOut.code, /Converted from Claude Workflow "unrelated-thing"/);
 });
 
 test("convert strips rejected schema constraints and reports them clean", () => {
@@ -809,4 +1093,38 @@ test("grok: comment mentions are not call sites; prompts/structure carry over", 
       `output_schema ${m[1]} is not defined in the output`,
     );
   }
+});
+
+test("E7: helper-only returns do not satisfy the top-level return check", () => {
+  const src = [
+    "export const meta = {",
+    '  name: "c2-helper-only",',
+    '  description: "Only return is inside helper function",',
+    '  whenToUse: "edge test",',
+    '  phases: [{ title: "Work", detail: "do work" }],',
+    "};",
+    "function pickBest(candidates) {",
+    "  if (candidates.length === 0) {",
+    '    return { status: "empty", pick: null };',
+    "  }",
+    '  return { status: "ok", pick: candidates[0] };',
+    "}",
+    'const first = await agent("Gather candidates", { label: "gather" });',
+    'log("gathered");',
+  ].join("\n");
+  const { code, report } = convert(src, { inputName: "c2-helper-only-return.js" });
+  assert.ok(
+    report.gaps.some((g) => g.kind === "return"),
+    "expected a return-kind gap for a body with no top-level return",
+  );
+  const claudeResult = verifyClaude(src);
+  assert.ok(
+    claudeResult.errors.some((e) => e.code === "E_NO_RETURN"),
+    "expected verifyClaude to flag the missing top-level return",
+  );
+  const museResult = verifyMuse(code);
+  assert.ok(
+    museResult.errors.some((e) => e.code === "E_NO_RETURN"),
+    "expected verifyMuse to flag the converted output's missing top-level return",
+  );
 });
