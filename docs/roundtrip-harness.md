@@ -252,22 +252,28 @@ only on a separate go-ahead.
   the model label on Muse-host runs is unreliable and
   verdicts should be read as host-level, not model-level.
 
-Residual follow-ups (not chased in a 3rd loop):
+Residual follow-ups (not chased in a 3rd loop), audited against
+the edge-case epic and filed 2026-12-01:
 
 - Give each host its own candidate directory
   (`test/eval/out/<host>/<leg>/`) so tri-host runs stop
-  overwriting each other.
+  overwriting each other. → [issue #36](https://github.com/bathyal-tech/workflow-port/issues/36).
 - Reduce judge/converter variance on the roles axis (the
   capability-to-`agentType` mapping is where Muse-host judges
-  disagree across runs).
+  disagree across runs). → [issue #37](https://github.com/bathyal-tech/workflow-port/issues/37).
 - claude→grok emitter flattens `if`-wrapped agent calls and can
   reference unbound names in `complete(...)` (iteration-1 judge).
+  **Closed** by E10 in `docs/edge-cases-epic.md` (branch structure
+  carried or an exact gap; no `= ();` output).
 - muse→grok emitter drops parallel fan-out, `args` branching,
   and schema consts in the skeleton (baseline verify errors).
+  Confirmed still live on v0.3.10 (verify: `E_NO_META`,
+  `parallel=0` on the Muse seed). → [issue #34](https://github.com/bathyal-tech/workflow-port/issues/34).
 - grok→muse emitter passes Grok `agent_type` through as a Muse
   `agentType`, which `wfport verify` rejects; map to
   `general-purpose` with an inlined role like the Claude→Muse
-  choke point does.
+  choke point does. Confirmed still live on v0.3.10
+  (`E_AGENT_TYPE` ×2 on the Grok seed). → [issue #35](https://github.com/bathyal-tech/workflow-port/issues/35).
 
 ## Unresolved
 
