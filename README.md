@@ -132,6 +132,22 @@ with no `-o` flag is an error, since there is no safe default to convert to.
 | grok   | muse   | Skeleton + gaps (capability, schemas, control flow need review) |
 | grok   | claude | Skeleton + gaps, same as grok → muse                            |
 
+## Limitations
+
+The JS-to-JS legs (claude ↔ muse) are full codemods. Every leg touching Grok
+is a **skeleton**: agent calls, meta, and schemas are lowered, but JS control
+flow, dynamically built fan-outs, and interpolated prompts have no mechanical
+Rhai equivalent — they arrive as gaps to translate by hand, and the raw output
+of a Grok leg may need those gaps closed before `wfport verify` passes. Known
+converter residuals are tracked openly:
+[#34](https://github.com/bathyal-tech/workflow-port/issues/34) (muse→grok
+drops `parallel()` sites and synthesises no meta),
+[#35](https://github.com/bathyal-tech/workflow-port/issues/35) (grok→muse
+passes Grok `agent_type` through where Muse rejects it). The design intent
+is that wfport never silently loses semantics: what it cannot port, it lists
+in the gap report (exit 2). Fidelity is exercised end-to-end by an LLM-judged
+eval on all three hosts — see [docs/roundtrip-harness.md](docs/roundtrip-harness.md).
+
 Passing `-o` a file path (the pre-0.2 spelling, e.g. `-o out.js`) still
 writes that file but prints a deprecation warning — use `--out` for the
 output file and `-o` for the target dialect.
