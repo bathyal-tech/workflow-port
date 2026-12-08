@@ -1,5 +1,10 @@
 # Synthetic edge-case conversion sweep
 
+> Public hardening log: twelve edge cases found by converting synthetic
+> adversarial workflows, each fixed with a regression test in `test/`. The
+> synthetic datasets and repro outputs were generated under `/tmp/wfport-edge/`
+> and are not committed; the regression tests are the durable record.
+
 Datasets and repro outputs live under `/tmp/wfport-edge/` (`schemas/`, `control/`,
 `meta/`, `grok/`, `out/`, `reports/`, `repro/`). Each issue below cites the
 minimal repro that demonstrates it. Repro artefacts quoted here are in
