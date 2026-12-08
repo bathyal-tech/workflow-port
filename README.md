@@ -26,6 +26,18 @@ chmod +x wfport
 ./wfport --help
 ```
 
+Verify the download against the release checksums (and, for provenance,
+`gh attestation verify ./wfport --repo bathyal-tech/workflow-port`):
+
+```bash
+curl -LO https://github.com/bathyal-tech/workflow-port/releases/latest/download/checksums.sha256
+sha256sum -c checksums.sha256 --ignore-missing   # macOS: shasum -a 256 -c checksums.sha256
+```
+
+Release binaries are not yet code-signed, so first run needs one extra step:
+macOS — `xattr -d com.apple.quarantine ./wfport` (or right-click → Open);
+Windows — SmartScreen → **More info** → **Run anyway**.
+
 Or run from source with Bun, from a checkout of this repo:
 
 ```bash
@@ -263,3 +275,10 @@ Security issues:
 ## License
 
 [MIT](LICENSE) — copyright held by bathyal-tech contributors.
+
+## Trademarks
+
+workflow-port is an independent project, not affiliated with or endorsed by
+Anthropic, Meta, or xAI. Claude, Muse, and Grok are trademarks of
+their respective owners, used here only to name the workflow dialects the
+tool converts between.
