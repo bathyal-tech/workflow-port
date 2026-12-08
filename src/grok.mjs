@@ -3779,6 +3779,22 @@ function rhaiField(body, name) {
   }
 }
 
+/**
+ * Read an option from its own top-level field, ignoring comments and nested maps.
+ * @param {string} body option map including its braces
+ * @param {string} name
+ * @returns {string | null}
+ */
+function rhaiOptionField(body, name) {
+  for (const part of splitTopLevel(body.slice(1, -1))) {
+    const key = new RegExp(`^\\s*${name}\\s*:`).exec(codeOnly(part));
+    if (!key) continue;
+    const literal = /^\s*"((?:[^"\\]|\\.)*)"/.exec(part.slice(key[0].length));
+    return literal ? rhaiField(`${name}: "${literal[1]}"`, name) : null;
+  }
+  return null;
+}
+
 // Find the right-hand-side expression of a top-level Rhai
 // `let`/`const` binding. Scans to the terminating `;` (or newline) at
 // depth 0; delimiters inside strings/comments are already blanked in the
@@ -4151,7 +4167,7 @@ export function extractGrokFacts(source) {
       openIdx: site.openIdx,
       closeIdx: site.closeIdx,
       promptSrc,
-      agentType: null,
+      agentType: rhaiOptionField(body, "agent_type"),
       binding,
       label: rhaiField(body, "label"),
       phase: rhaiField(body, "phase"),

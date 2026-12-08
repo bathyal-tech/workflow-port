@@ -334,7 +334,10 @@ if (source === "claude" && target === "muse") {
   report = { ...out.report };
 } else if (source === "grok" && target === "muse") {
   const facts = extractGrokFacts(sourceText);
-  const muse = emitMuseFromFacts(facts, { inputName: /** @type {string} */ (input) });
+  const muse = emitMuseFromFacts(facts, {
+    inputName: /** @type {string} */ (input),
+    agentsDir,
+  });
   code = muse.code;
   report = {
     input,

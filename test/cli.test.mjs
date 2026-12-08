@@ -101,6 +101,32 @@ test("muse input with -o grok converts", () => {
   assert.equal(parsed.target, "grok");
 });
 
+test("grok->muse uses the selected agent directory for custom roles", () => {
+  const dir = mkdtempSync(join(tmpdir(), "wfport-cli-"));
+  const src = join(dir, "flow.rhai");
+  writeFileSync(
+    src,
+    'let reviews = parallel([#{ prompt: "Review the API", agent_type: "readonly-reviewer", capability_mode: "read-only" }]);\ncomplete(reviews);',
+  );
+  const agentsDir = join(here, "fixtures", "agents");
+  const result = runCli([src, "--to", "muse", "--agents-dir", agentsDir]);
+  assert.equal(result.status, 2);
+  assert.match(result.stdout, /agentType: "general-purpose"/);
+  assert.doesNotMatch(result.stdout, /agentType: "readonly-reviewer"/);
+  assert.ok(
+    result.stdout.includes(JSON.stringify(join(agentsDir, "readonly-reviewer.md")).slice(1, -1)),
+  );
+  /** @type {{ gaps: import("../src/convert.mjs").Gap[] }} */
+  const report = JSON.parse(result.stderr);
+  assert.ok(
+    report.gaps.some(
+      (gap) =>
+        gap.kind === "agentType" && gap.detail.includes(join(agentsDir, "readonly-reviewer.md")),
+    ),
+  );
+  assert.ok(report.gaps.some((gap) => gap.kind === "capability"));
+});
+
 test("same source and target is rejected", () => {
   const r = runCli([fixture, "-o", "claude"]);
   assert.equal(r.status, 1);
