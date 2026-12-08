@@ -71,7 +71,8 @@ test("grok: meta and agent calls lower to Rhai", () => {
   assert.match(code, /name: "sample-sweep"/);
   assert.match(code, /when_to_use: "Fixture only\."/);
   assert.match(code, /#\{ title: "Bootstrap"(, detail: "[^"]*")? \}/);
-  assert.match(code, /let r1 = agent\(/);
+  assert.match(code, /let first = agent\(/);
+  assert.match(code, /let pair = parallel\(jobs\)/);
   assert.match(code, /capability_mode: "all"/); // bg-fix
   assert.match(code, /capability_mode: "read-only"/); // readonly-reviewer
   assert.match(code, /output_schema: RESULT_SCHEMA/);

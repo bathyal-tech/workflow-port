@@ -272,10 +272,15 @@ the edge-case epic and filed 2026-12-01:
   reference unbound names in `complete(...)` (iteration-1 judge).
   **Closed** by E10 in `docs/edge-cases-epic.md` (branch structure
   carried or an exact gap; no `= ();` output).
-- muse→grok emitter drops parallel fan-out, `args` branching,
-  and schema consts in the skeleton (baseline verify errors).
-  Confirmed still live on v0.3.10 (verify: `E_NO_META`,
-  `parallel=0` on the Muse seed). → [issue #34](https://github.com/bathyal-tech/workflow-port/issues/34).
+- muse→grok emitted no meta and dropped parallel fan-out and schema
+  consts on v0.3.10 (`E_NO_META`, `parallel=0` on the Muse seed).
+  The emitter now synthesises reviewable meta and carries static request
+  lists and schema constants. Deterministic conversion of the Muse seed
+  passes `wfport verify` with four dispatches and one parallel site.
+  The seed's one-sided `args`-controlled fix branch still needs manual
+  reconstruction: its calls may run unconditionally, with an explicit
+  control-flow gap. These checks do not rerun the live host evaluations
+  recorded above. → [issue #34](https://github.com/bathyal-tech/workflow-port/issues/34).
 - grok→muse emitter passes Grok `agent_type` through as a Muse
   `agentType`, which `wfport verify` rejects; map to
   `general-purpose` with an inlined role like the Claude→Muse
