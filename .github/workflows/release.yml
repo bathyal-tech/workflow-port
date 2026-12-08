@@ -65,7 +65,12 @@ jobs:
       - uses: actions/attest-build-provenance@v4
         with:
           subject-path: dist/wfport-*
-      - run: gh release create "v$VERSION" --notes-file RELEASE_NOTES.md dist/wfport-*
+      - name: Generate checksums
+        run: |
+          cd dist
+          sha256sum wfport-* > checksums.sha256
+          cat checksums.sha256
+      - run: gh release create "v$VERSION" --notes-file RELEASE_NOTES.md dist/wfport-darwin-* dist/wfport-linux-* dist/wfport-windows-* dist/checksums.sha256
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ inputs.version }}

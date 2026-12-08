@@ -28,9 +28,9 @@ is released, and credit you in the advisory unless you prefer otherwise.
 ## Supply-chain notes for the security-minded
 
 - Release binaries are built in GitHub Actions from tagged sources and carry
-  SLSA build-provenance attestations — verify with
-  `gh attestation verify dist/wfport-* --owner bathyal-tech` semantics
-  (see [GitHub artifact attestations](https://docs.github.com/en/actions/security-for-github-actions/using-artifact-attestations/using-artifact-attestations-to-establish-provenance-for-builds)).
+  SLSA build-provenance attestations — verify a downloaded binary with
+  `gh attestation verify ./wfport-linux-x64 --repo bathyal-tech/workflow-port`,
+  and its SHA-256 against the `checksums.sha256` release asset.
 - CI pins third-party Actions to major versions, runs with least-privilege
   tokens, and Dependabot keeps them updated weekly.
 - [OpenSSF Scorecard](https://scorecard.dev/) runs weekly against this repo;
