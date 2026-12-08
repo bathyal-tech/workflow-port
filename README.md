@@ -1,5 +1,8 @@
 # workflow-port
 
+[![CI](https://github.com/bathyal-tech/workflow-port/actions/workflows/ci.yml/badge.svg)](https://github.com/bathyal-tech/workflow-port/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/bathyal-tech/workflow-port)](https://github.com/bathyal-tech/workflow-port/releases)
+[![License: MIT](https://img.shields.io/github/license/bathyal-tech/workflow-port)](LICENSE)
 [![skills.sh](https://skills.sh/b/bathyal-tech/workflow-port)](https://skills.sh/bathyal-tech/workflow-port)
 
 Convert [Claude Workflow](https://docs.claude.com) scripts
@@ -11,6 +14,72 @@ scripts. Zero runtime dependencies; runs on [Bun](https://bun.sh).
 It does **codemod + gap report**, not a silent semantic port: everything
 mechanical is rewritten, and everything that needs a human decision is listed
 in a JSON report.
+
+## Quick look
+
+Input — a Claude workflow:
+
+```js
+export const meta = { name: "review", description: "Review a diff" };
+const FINDINGS = { type: "object", properties: { risks: { type: "array" } } };
+const findings = await parallel([
+  () => agent("List correctness risks in this diff", { label: "correctness", schema: FINDINGS }),
+  () => agent("List test gaps in this diff", { label: "tests", agentType: "readonly-reviewer" }),
+]);
+return { findings };
+```
+
+Convert it:
+
+```bash
+wfport review.js --to muse --out review.muse.js --report report.json   # exit 2: gaps to review
+```
+
+Output (Muse dialect; the converter-injected dispatch shim is elided):
+
+```js
+const meta /* Muse: name/description move to the Workflow launch */ = {
+  name: "review",
+  description: "Review a diff",
+};
+const findings = await parallel([
+  () =>
+    agent(
+      museDispatchArgs("List correctness risks in this diff", {
+        label: "correctness",
+        schema: FINDINGS,
+      }),
+    ).then(museResult),
+  () =>
+    agent(
+      museDispatchArgs("List test gaps in this diff", {
+        label: "tests",
+        agentType: "readonly-reviewer",
+      }),
+    ).then(museResult),
+]);
+return { status: museClassifyStatus([findings]), findings };
+```
+
+And the gap report says exactly what a human still owes:
+
+```json
+[
+  {
+    "kind": "agentType",
+    "line": 5,
+    "detail": "readonly-reviewer — mapped to general-purpose via museDispatchArgs; refine the role prompt by inlining .claude/agents/readonly-reviewer.md"
+  },
+  {
+    "kind": "return",
+    "line": 7,
+    "detail": "terminal return gained status: museClassifyStatus([...returned values]) — needs-fix only when a returned outcome reports needs-fix/abort/error/failed (legitimate null optional outcomes are ignored); confirm that classification matches the run's real outcomes"
+  }
+]
+```
+
+Six directions are supported (claude ↔ muse ↔ grok); `wfport verify` checks
+any workflow file against its dialect's rules without converting.
 
 ## Install
 
