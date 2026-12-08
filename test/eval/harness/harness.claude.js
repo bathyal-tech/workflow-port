@@ -71,8 +71,8 @@ const conversions = await parallel([
         "claude",
         "muse",
         "test/eval/seeds/seed.claude.js",
-        "test/eval/out/claude-to-muse/seed.muse.js",
-        "test/eval/out/claude-to-muse/report.json",
+        "test/eval/out/claude/claude-to-muse/seed.muse.js",
+        "test/eval/out/claude/claude-to-muse/report.json",
       ),
       {
         agentType: "seed-runner",
@@ -88,8 +88,8 @@ const conversions = await parallel([
         "claude",
         "grok",
         "test/eval/seeds/seed.claude.js",
-        "test/eval/out/claude-to-grok/seed.grok.rhai",
-        "test/eval/out/claude-to-grok/report.json",
+        "test/eval/out/claude/claude-to-grok/seed.grok.rhai",
+        "test/eval/out/claude/claude-to-grok/report.json",
       ),
       {
         agentType: "seed-runner",
@@ -105,8 +105,8 @@ const conversions = await parallel([
         "muse",
         "claude",
         "test/eval/seeds/seed.muse.js",
-        "test/eval/out/muse-to-claude/seed.claude.js",
-        "test/eval/out/muse-to-claude/report.json",
+        "test/eval/out/claude/muse-to-claude/seed.claude.js",
+        "test/eval/out/claude/muse-to-claude/report.json",
       ),
       {
         agentType: "seed-runner",
@@ -122,8 +122,8 @@ const conversions = await parallel([
         "muse",
         "grok",
         "test/eval/seeds/seed.muse.js",
-        "test/eval/out/muse-to-grok/seed.grok.rhai",
-        "test/eval/out/muse-to-grok/report.json",
+        "test/eval/out/claude/muse-to-grok/seed.grok.rhai",
+        "test/eval/out/claude/muse-to-grok/report.json",
       ),
       {
         agentType: "seed-runner",
@@ -139,8 +139,8 @@ const conversions = await parallel([
         "grok",
         "claude",
         "test/eval/seeds/seed.grok.rhai",
-        "test/eval/out/grok-to-claude/seed.claude.js",
-        "test/eval/out/grok-to-claude/report.json",
+        "test/eval/out/claude/grok-to-claude/seed.claude.js",
+        "test/eval/out/claude/grok-to-claude/report.json",
       ),
       {
         agentType: "seed-runner",
@@ -156,8 +156,8 @@ const conversions = await parallel([
         "grok",
         "muse",
         "test/eval/seeds/seed.grok.rhai",
-        "test/eval/out/grok-to-muse/seed.muse.js",
-        "test/eval/out/grok-to-muse/report.json",
+        "test/eval/out/claude/grok-to-muse/seed.muse.js",
+        "test/eval/out/claude/grok-to-muse/report.json",
       ),
       {
         agentType: "seed-runner",
@@ -177,8 +177,8 @@ const verdicts = await parallel([
       judgePrompt(
         "claude-to-muse",
         "test/eval/seeds/seed.claude.js",
-        "test/eval/out/claude-to-muse/seed.muse.js",
-        "test/eval/out/claude-to-muse/report.json",
+        "test/eval/out/claude/claude-to-muse/seed.muse.js",
+        "test/eval/out/claude/claude-to-muse/report.json",
       ),
       {
         agentType: "readonly-reviewer",
@@ -192,8 +192,8 @@ const verdicts = await parallel([
       judgePrompt(
         "claude-to-grok",
         "test/eval/seeds/seed.claude.js",
-        "test/eval/out/claude-to-grok/seed.grok.rhai",
-        "test/eval/out/claude-to-grok/report.json",
+        "test/eval/out/claude/claude-to-grok/seed.grok.rhai",
+        "test/eval/out/claude/claude-to-grok/report.json",
       ),
       {
         agentType: "readonly-reviewer",
@@ -207,8 +207,8 @@ const verdicts = await parallel([
       judgePrompt(
         "muse-to-claude",
         "test/eval/seeds/seed.muse.js",
-        "test/eval/out/muse-to-claude/seed.claude.js",
-        "test/eval/out/muse-to-claude/report.json",
+        "test/eval/out/claude/muse-to-claude/seed.claude.js",
+        "test/eval/out/claude/muse-to-claude/report.json",
       ),
       {
         agentType: "readonly-reviewer",
@@ -222,8 +222,8 @@ const verdicts = await parallel([
       judgePrompt(
         "muse-to-grok",
         "test/eval/seeds/seed.muse.js",
-        "test/eval/out/muse-to-grok/seed.grok.rhai",
-        "test/eval/out/muse-to-grok/report.json",
+        "test/eval/out/claude/muse-to-grok/seed.grok.rhai",
+        "test/eval/out/claude/muse-to-grok/report.json",
       ),
       {
         agentType: "readonly-reviewer",
@@ -237,8 +237,8 @@ const verdicts = await parallel([
       judgePrompt(
         "grok-to-claude",
         "test/eval/seeds/seed.grok.rhai",
-        "test/eval/out/grok-to-claude/seed.claude.js",
-        "test/eval/out/grok-to-claude/report.json",
+        "test/eval/out/claude/grok-to-claude/seed.claude.js",
+        "test/eval/out/claude/grok-to-claude/report.json",
       ),
       {
         agentType: "readonly-reviewer",
@@ -252,8 +252,8 @@ const verdicts = await parallel([
       judgePrompt(
         "grok-to-muse",
         "test/eval/seeds/seed.grok.rhai",
-        "test/eval/out/grok-to-muse/seed.muse.js",
-        "test/eval/out/grok-to-muse/report.json",
+        "test/eval/out/claude/grok-to-muse/seed.muse.js",
+        "test/eval/out/claude/grok-to-muse/report.json",
       ),
       {
         agentType: "readonly-reviewer",

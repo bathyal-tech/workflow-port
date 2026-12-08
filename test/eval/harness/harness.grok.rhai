@@ -53,24 +53,24 @@ phase("Convert");
 log("six one-way conversion legs");
 
 let conversions = parallel([
-    #{ prompt: convertPrompt("claude-to-muse", "test/eval/seeds/seed.claude.js", "muse", "test/eval/out/claude-to-muse/seed.muse.js", "test/eval/out/claude-to-muse/report.json"), label: "convert:claude-muse", capability_mode: "all", phase: "Convert", output_schema: CONVERT_SCHEMA },
-    #{ prompt: convertPrompt("claude-to-grok", "test/eval/seeds/seed.claude.js", "grok", "test/eval/out/claude-to-grok/seed.grok.rhai", "test/eval/out/claude-to-grok/report.json"), label: "convert:claude-grok", capability_mode: "all", phase: "Convert", output_schema: CONVERT_SCHEMA },
-    #{ prompt: convertPrompt("muse-to-claude", "test/eval/seeds/seed.muse.js", "claude", "test/eval/out/muse-to-claude/seed.claude.js", "test/eval/out/muse-to-claude/report.json"), label: "convert:muse-claude", capability_mode: "all", phase: "Convert", output_schema: CONVERT_SCHEMA },
-    #{ prompt: convertPrompt("muse-to-grok", "test/eval/seeds/seed.muse.js", "grok", "test/eval/out/muse-to-grok/seed.grok.rhai", "test/eval/out/muse-to-grok/report.json"), label: "convert:muse-grok", capability_mode: "all", phase: "Convert", output_schema: CONVERT_SCHEMA },
-    #{ prompt: convertPrompt("grok-to-claude", "test/eval/seeds/seed.grok.rhai", "claude", "test/eval/out/grok-to-claude/seed.claude.js", "test/eval/out/grok-to-claude/report.json"), label: "convert:grok-claude", capability_mode: "all", phase: "Convert", output_schema: CONVERT_SCHEMA },
-    #{ prompt: convertPrompt("grok-to-muse", "test/eval/seeds/seed.grok.rhai", "muse", "test/eval/out/grok-to-muse/seed.muse.js", "test/eval/out/grok-to-muse/report.json"), label: "convert:grok-muse", capability_mode: "all", phase: "Convert", output_schema: CONVERT_SCHEMA },
+    #{ prompt: convertPrompt("claude-to-muse", "test/eval/seeds/seed.claude.js", "muse", "test/eval/out/grok/claude-to-muse/seed.muse.js", "test/eval/out/grok/claude-to-muse/report.json"), label: "convert:claude-muse", capability_mode: "all", phase: "Convert", output_schema: CONVERT_SCHEMA },
+    #{ prompt: convertPrompt("claude-to-grok", "test/eval/seeds/seed.claude.js", "grok", "test/eval/out/grok/claude-to-grok/seed.grok.rhai", "test/eval/out/grok/claude-to-grok/report.json"), label: "convert:claude-grok", capability_mode: "all", phase: "Convert", output_schema: CONVERT_SCHEMA },
+    #{ prompt: convertPrompt("muse-to-claude", "test/eval/seeds/seed.muse.js", "claude", "test/eval/out/grok/muse-to-claude/seed.claude.js", "test/eval/out/grok/muse-to-claude/report.json"), label: "convert:muse-claude", capability_mode: "all", phase: "Convert", output_schema: CONVERT_SCHEMA },
+    #{ prompt: convertPrompt("muse-to-grok", "test/eval/seeds/seed.muse.js", "grok", "test/eval/out/grok/muse-to-grok/seed.grok.rhai", "test/eval/out/grok/muse-to-grok/report.json"), label: "convert:muse-grok", capability_mode: "all", phase: "Convert", output_schema: CONVERT_SCHEMA },
+    #{ prompt: convertPrompt("grok-to-claude", "test/eval/seeds/seed.grok.rhai", "claude", "test/eval/out/grok/grok-to-claude/seed.claude.js", "test/eval/out/grok/grok-to-claude/report.json"), label: "convert:grok-claude", capability_mode: "all", phase: "Convert", output_schema: CONVERT_SCHEMA },
+    #{ prompt: convertPrompt("grok-to-muse", "test/eval/seeds/seed.grok.rhai", "muse", "test/eval/out/grok/grok-to-muse/seed.muse.js", "test/eval/out/grok/grok-to-muse/report.json"), label: "convert:grok-muse", capability_mode: "all", phase: "Convert", output_schema: CONVERT_SCHEMA },
 ]);
 
 phase("Judge");
 log("independent judge per leg");
 
 let verdicts = parallel([
-    #{ prompt: judgePrompt("claude-to-muse", "test/eval/seeds/seed.claude.js", "test/eval/out/claude-to-muse/seed.muse.js", "test/eval/out/claude-to-muse/report.json"), label: "judge:claude-muse", capability_mode: "read-only", phase: "Judge", output_schema: JUDGE_SCHEMA },
-    #{ prompt: judgePrompt("claude-to-grok", "test/eval/seeds/seed.claude.js", "test/eval/out/claude-to-grok/seed.grok.rhai", "test/eval/out/claude-to-grok/report.json"), label: "judge:claude-grok", capability_mode: "read-only", phase: "Judge", output_schema: JUDGE_SCHEMA },
-    #{ prompt: judgePrompt("muse-to-claude", "test/eval/seeds/seed.muse.js", "test/eval/out/muse-to-claude/seed.claude.js", "test/eval/out/muse-to-claude/report.json"), label: "judge:muse-claude", capability_mode: "read-only", phase: "Judge", output_schema: JUDGE_SCHEMA },
-    #{ prompt: judgePrompt("muse-to-grok", "test/eval/seeds/seed.muse.js", "test/eval/out/muse-to-grok/seed.grok.rhai", "test/eval/out/muse-to-grok/report.json"), label: "judge:muse-grok", capability_mode: "read-only", phase: "Judge", output_schema: JUDGE_SCHEMA },
-    #{ prompt: judgePrompt("grok-to-claude", "test/eval/seeds/seed.grok.rhai", "test/eval/out/grok-to-claude/seed.claude.js", "test/eval/out/grok-to-claude/report.json"), label: "judge:grok-claude", capability_mode: "read-only", phase: "Judge", output_schema: JUDGE_SCHEMA },
-    #{ prompt: judgePrompt("grok-to-muse", "test/eval/seeds/seed.grok.rhai", "test/eval/out/grok-to-muse/seed.muse.js", "test/eval/out/grok-to-muse/report.json"), label: "judge:grok-muse", capability_mode: "read-only", phase: "Judge", output_schema: JUDGE_SCHEMA },
+    #{ prompt: judgePrompt("claude-to-muse", "test/eval/seeds/seed.claude.js", "test/eval/out/grok/claude-to-muse/seed.muse.js", "test/eval/out/grok/claude-to-muse/report.json"), label: "judge:claude-muse", capability_mode: "read-only", phase: "Judge", output_schema: JUDGE_SCHEMA },
+    #{ prompt: judgePrompt("claude-to-grok", "test/eval/seeds/seed.claude.js", "test/eval/out/grok/claude-to-grok/seed.grok.rhai", "test/eval/out/grok/claude-to-grok/report.json"), label: "judge:claude-grok", capability_mode: "read-only", phase: "Judge", output_schema: JUDGE_SCHEMA },
+    #{ prompt: judgePrompt("muse-to-claude", "test/eval/seeds/seed.muse.js", "test/eval/out/grok/muse-to-claude/seed.claude.js", "test/eval/out/grok/muse-to-claude/report.json"), label: "judge:muse-claude", capability_mode: "read-only", phase: "Judge", output_schema: JUDGE_SCHEMA },
+    #{ prompt: judgePrompt("muse-to-grok", "test/eval/seeds/seed.muse.js", "test/eval/out/grok/muse-to-grok/seed.grok.rhai", "test/eval/out/grok/muse-to-grok/report.json"), label: "judge:muse-grok", capability_mode: "read-only", phase: "Judge", output_schema: JUDGE_SCHEMA },
+    #{ prompt: judgePrompt("grok-to-claude", "test/eval/seeds/seed.grok.rhai", "test/eval/out/grok/grok-to-claude/seed.claude.js", "test/eval/out/grok/grok-to-claude/report.json"), label: "judge:grok-claude", capability_mode: "read-only", phase: "Judge", output_schema: JUDGE_SCHEMA },
+    #{ prompt: judgePrompt("grok-to-muse", "test/eval/seeds/seed.grok.rhai", "test/eval/out/grok/grok-to-muse/seed.muse.js", "test/eval/out/grok/grok-to-muse/report.json"), label: "judge:grok-muse", capability_mode: "read-only", phase: "Judge", output_schema: JUDGE_SCHEMA },
 ]);
 
 complete(#{ conversions: conversions, verdicts: verdicts });
