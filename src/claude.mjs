@@ -23,6 +23,7 @@ import {
   parseSchemaElements,
   takePreserveBlock,
 } from "./convert.mjs";
+import { formatStamp } from "./stamp.mjs";
 import { splitMuseDispatch } from "./muse.mjs";
 import {
   grokEmittedVar,
@@ -469,11 +470,13 @@ export function convertMuseToClaude(source, { inputName = "<input>", agentsDir =
   const header = carriedMeta
     ? [
         `// Converted from Muse Workflow ${inputName} by workflow-port.`,
+        formatStamp("muse", "claude"),
         "// Review every TODO/gap in the conversion report before running.",
         "",
       ].join("\n")
     : [
         `// Converted from Muse Workflow ${inputName} by workflow-port.`,
+        formatStamp("muse", "claude"),
         "// Review every TODO/gap in the conversion report before running.",
         "",
         "export const meta = {",
@@ -548,6 +551,7 @@ export function emitClaudeFromFacts(
   /** @type {string[]} */
   const out = [];
   out.push(`// Converted from ${sourceName} ${inputName} by workflow-port.`);
+  out.push(formatStamp("grok", "claude"));
   out.push("// Review every TODO/gap in the conversion report before running.");
   out.push("");
 
