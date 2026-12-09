@@ -367,6 +367,17 @@ Security issues:
 [SECURITY.md](SECURITY.md). Participation follows the
 [Code of Conduct](CODE_OF_CONDUCT.md).
 
+## Contributors
+
+- [wynx1123](https://github.com/wynx1123) — first outside contributor:
+  per-host eval artifact directories
+  ([#41](https://github.com/bathyal-tech/workflow-port/pull/41)), grok→muse
+  custom `agent_type` mapping
+  ([#42](https://github.com/bathyal-tech/workflow-port/pull/42)), and
+  muse→grok structure preservation — synthesised meta, `parallel()` and
+  schema carry-over
+  ([#44](https://github.com/bathyal-tech/workflow-port/pull/44)).
+
 ## License
 
 [MIT](LICENSE) — copyright held by bathyal-tech contributors.
