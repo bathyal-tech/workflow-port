@@ -24,14 +24,12 @@ import {
 } from "./convert.mjs";
 import { formatStamp } from "./stamp.mjs";
 import {
-  field,
-  fieldIdent,
-  extractFieldExpr,
   grokEmittedVar,
   grokParallelGroups,
   grokVarRenames,
   remapGrokNames,
   rhaiMapToJs,
+  extractFacts,
 } from "./grok.mjs";
 
 /**
@@ -73,69 +71,46 @@ export function splitMuseDispatch(expr) {
  * @returns {WorkflowFacts}
  */
 export function extractMuseFacts(source) {
-  /** @type {WorkflowFacts} */
-  const facts = {
-    meta: null,
-    calls: [],
-    parallelSites: 0,
-    hasReturn: /^\s*return\b/m.test(source),
-  };
+  // Blank Muse-only syntax without shifting offsets, so the shared JS
+  // extractor can carry schemas, bindings, and flow with original lines.
+  /** @param {string} text @returns {string} */
+  const blank = (text) => text.replace(/[^\r\n]/g, " ");
+  // Marker-looking prompt text must never remove real calls. A probe at
+  // the start of a full marker line survives codeOnly only in code state.
+  const markers = [
+    ...source.matchAll(/^[\t ]*\/\/ wfport:(begin|end)-helpers(?:[\t ]+[^\r\n]*)?\r?$/gm),
+  ].filter((m) => codeOnly(source.slice(0, m.index) + "wfportMarker").endsWith("wfportMarker"));
+  const begin = markers.find((m) => m[1] === "begin");
+  const end = begin && markers.find((m) => m[1] === "end" && m.index > begin.index);
+  if (begin && end) {
+    const after = end.index + end[0].length;
+    source =
+      source.slice(0, begin.index) + blank(source.slice(begin.index, after)) + source.slice(after);
+  }
   const masked = codeOnly(source);
-  /** @param {RegExp} re @returns {number} */
-  const countCodeSites = (re) => {
-    let n = 0;
-    let m;
-    re.lastIndex = 0;
-    while ((m = re.exec(source)) !== null) {
-      if (masked[/** @type {number} */ (m.index)] !== " ") n += 1;
-    }
-    return n;
-  };
-  facts.parallelSites =
-    countCodeSites(/(?<![\w$.])host\.parallel\s*\(/g) + countCodeSites(/(?<![\w$.])parallel\s*\(/g);
-  const siteRes = [/(?<![\w$.])host\.agent\s*\(/g, /(?<![\w$.])agent\s*\(/g];
-  /** @type {{ start: number, openIdx: number, closeIdx: number }[]} */
-  const sites = [];
-  for (const re of siteRes) {
-    let am;
-    while ((am = re.exec(source)) !== null) {
-      if (masked[am.index] === " ") continue;
-      const openIdx = source.indexOf("(", am.index);
-      const closeIdx = matchDelim(source, openIdx, "(", ")");
-      if (closeIdx < 0) continue;
-      sites.push({ start: am.index, openIdx, closeIdx });
+  const wrapper = /export\s+default\s+async\s+function\s+workflow\s*\(\s*host\s*\)\s*\{/.exec(
+    masked,
+  );
+  if (wrapper) {
+    const open = source.indexOf("{", wrapper.index);
+    const close = matchDelim(source, open, "{", "}");
+    if (close >= 0) {
+      source =
+        source.slice(0, wrapper.index) +
+        blank(source.slice(wrapper.index, open + 1)) +
+        source.slice(open + 1, close) +
+        " " +
+        source.slice(close + 1);
     }
   }
-  sites.sort((a, b) => a.start - b.start);
-  for (const site of sites) {
-    const openIdx = site.openIdx;
-    const closeIdx = site.closeIdx;
-    // The agent call takes a single request object; fields other than
-    // input are read from the remainder so a prompt mentioning "label:"
-    // cannot shadow the real options. Choke-routed dispatches
-    // (agent(museDispatchArgs(prompt, opts))) unwrap to the same shape.
-    const args = splitTopLevel(source.slice(openIdx + 1, closeIdx));
-    const split = args[0] ? (splitRequestObject(args[0]) ?? splitMuseDispatch(args[0])) : null;
-    const restBody = split ? `{ ${split.rest} }` : "";
-    const schema = split ? fieldIdent(restBody, "schema") : null;
-    facts.calls.push({
-      line: lineOf(source, site.start),
-      promptSrc: split ? split.prompt : (args[0] ?? ""),
-      agentType: split ? field(restBody, "agentType") : null,
-      label: split ? field(restBody, "label") : null,
-      phase: split ? field(restBody, "phase") : null,
-      model: split ? field(restBody, "model") : null,
-      effort: split ? extractFieldExpr(split.rest, "effort") : null,
-      isolation: split ? extractFieldExpr(split.rest, "isolation") : null,
-      schema,
-      schemaInline: split != null && !schema && /schema\s*:/.test(restBody) ? true : undefined,
-      capability: undefined,
-      dynamicOpts: split == null ? true : undefined,
-      inParallel:
-        /parallel\s*\([^)]*$/.test(source.slice(Math.max(0, site.start - 200), site.start)) ||
-        undefined,
-    });
-  }
+  source = source.replace(
+    /(?<![\w$.])host\.(agent|parallel|phase|log)\s*\(/g,
+    (text, _name, index) => (masked[index] === " " ? text : "     " + text.slice(5)),
+  );
+  const facts = extractFacts(source, {
+    requestSplitter: (expr) => splitRequestObject(expr) ?? splitMuseDispatch(expr),
+  });
+  facts.source = "muse";
   return facts;
 }
 
