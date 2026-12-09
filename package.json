@@ -1,11 +1,35 @@
 {
-  "name": "workflow-port",
+  "name": "wfport",
   "version": "0.4.0",
-  "description": "Convert Claude Workflow scripts to Muse Workflow scripts (codemod + gap report)",
+  "description": "Convert workflow scripts between Claude, Muse, and Grok dialects (codemod + gap report)",
+  "keywords": [
+    "agents",
+    "claude",
+    "codemod",
+    "converter",
+    "grok",
+    "muse",
+    "workflow"
+  ],
+  "homepage": "https://github.com/bathyal-tech/workflow-port#readme",
+  "bugs": {
+    "url": "https://github.com/bathyal-tech/workflow-port/issues"
+  },
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/bathyal-tech/workflow-port.git"
+  },
   "bin": {
     "wfport": "bin/cli.mjs"
   },
+  "files": [
+    "bin",
+    "src",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
   "type": "module",
   "scripts": {
     "test": "bun test",
@@ -17,6 +41,7 @@
     "verify": "bun run format:check && bun run lint && bun run typecheck && bun test",
     "build": "bun build bin/cli.mjs --compile --outfile dist/wfport",
     "build:all": "bun bin/build-all.mjs",
+    "prepublishOnly": "bun run verify",
     "prepare": "husky"
   },
   "devDependencies": {
