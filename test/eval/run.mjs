@@ -189,6 +189,7 @@ function launchCommand(host) {
 function runHost(host, dryRun, timeoutMs) {
   const cliVersion = probeVersion(host.bin);
   const skill = probeSkill(host);
+  const outputDir = `test/eval/out/${host.name}`;
   const base = {
     host: host.name,
     available: cliVersion !== null,
@@ -198,6 +199,7 @@ function runHost(host, dryRun, timeoutMs) {
     skillInstalled: skill !== null,
     skillEvidence: skill,
     harness: host.harness,
+    outputDir,
   };
   if (!cliVersion) return { ...base, status: "skipped", reason: `${host.bin} not on PATH` };
   if (!skill)
@@ -205,7 +207,9 @@ function runHost(host, dryRun, timeoutMs) {
   const { cmd, args } = launchCommand(host);
   const command = [cmd, ...args].join(" ");
   if (dryRun) return { ...base, status: "would-run", command };
-  const logFile = join(outDir, `${host.name}.log`);
+  const hostOutDir = join(root, outputDir);
+  mkdirSync(hostOutDir, { recursive: true });
+  const logFile = join(hostOutDir, "host.log");
   const res = spawnSync(cmd, args, {
     cwd: root,
     encoding: "utf8",
@@ -221,7 +225,7 @@ function runHost(host, dryRun, timeoutMs) {
     status: timedOut ? "timeout" : res.status === 0 ? "completed" : "failed",
     command,
     exitCode: res.status,
-    logFile: `test/eval/out/${host.name}.log`,
+    logFile: `${outputDir}/host.log`,
   };
 }
 

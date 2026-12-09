@@ -61,7 +61,12 @@ Build a fancy, LLM-driven conversion test set for `wfport`:
   `bun test` and outside the CI `verify` gate. CI only
   `wfport verify`/parse-checks the three harness files and three
   seeds, and never claims a conversion passed. Local runs write
-  one merged git-ignored run report.
+  one merged git-ignored run report under `test/eval/out/`.
+  Candidates and gap reports are isolated by host and leg at
+  `test/eval/out/<host>/<leg>/`; converter and judge agents for
+  a host read and write that same directory. Host logs are at
+  `test/eval/out/<host>/host.log`. A `--only <host>` run preserves
+  the other hosts’ artifacts; rerunning a host replaces its own.
 - D8 — Iteration scope: **all layers in scope for 2 iterations**.
   Harness, `wfport` skill text, harness conversion/judge
   prompts, and `src/` converter may all be fixed when a failing
@@ -252,22 +257,38 @@ only on a separate go-ahead.
   the model label on Muse-host runs is unreliable and
   verdicts should be read as host-level, not model-level.
 
-Residual follow-ups (not chased in a 3rd loop):
+Residual follow-ups (not chased in a 3rd loop), audited against
+the edge-case epic and filed 2026-12-01:
 
 - Give each host its own candidate directory
   (`test/eval/out/<host>/<leg>/`) so tri-host runs stop
-  overwriting each other.
+  overwriting each other. Implemented in the launcher and all
+  three harnesses, with offline artifact-isolation tests.
+  → [issue #36](https://github.com/bathyal-tech/workflow-port/issues/36).
 - Reduce judge/converter variance on the roles axis (the
   capability-to-`agentType` mapping is where Muse-host judges
-  disagree across runs).
+  disagree across runs). → [issue #37](https://github.com/bathyal-tech/workflow-port/issues/37).
 - claude→grok emitter flattens `if`-wrapped agent calls and can
   reference unbound names in `complete(...)` (iteration-1 judge).
-- muse→grok emitter drops parallel fan-out, `args` branching,
-  and schema consts in the skeleton (baseline verify errors).
+  **Closed** by E10 in `docs/edge-cases-epic.md` (branch structure
+  carried or an exact gap; no `= ();` output).
+- muse→grok emitted no meta and dropped parallel fan-out and schema
+  consts on v0.3.10 (`E_NO_META`, `parallel=0` on the Muse seed).
+  The emitter now synthesises reviewable meta and carries static request
+  lists and schema constants. Deterministic conversion of the Muse seed
+  passes `wfport verify` with four dispatches and one parallel site.
+  The seed's one-sided `args`-controlled fix branch still needs manual
+  reconstruction: its calls may run unconditionally, with an explicit
+  control-flow gap. These checks do not rerun the live host evaluations
+  recorded above. → [issue #34](https://github.com/bathyal-tech/workflow-port/issues/34).
 - grok→muse emitter passes Grok `agent_type` through as a Muse
   `agentType`, which `wfport verify` rejects; map to
   `general-purpose` with an inlined role like the Claude→Muse
-  choke point does.
+  choke point does. Confirmed still live on v0.3.10
+  (`E_AGENT_TYPE` ×2 on the Grok seed). → [issue #35](https://github.com/bathyal-tech/workflow-port/issues/35).
+  Resolved in the current converter: custom roles map to `general-purpose`
+  with an agent-file reference or named fallback prompt and a review gap;
+  the seed now verifies with no errors. Read-only capability-loss gaps remain.
 
 ## Unresolved
 

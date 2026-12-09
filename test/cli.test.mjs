@@ -95,10 +95,74 @@ test("muse input with -o grok converts", () => {
   writeFileSync(src, MUSE_SRC);
   const r = runCli([src, "-o", "grok"]);
   assert.equal(r.status, 2);
-  assert.match(r.stdout, /let r1 = agent\(/);
+  assert.match(r.stdout, /let first = agent\(/);
   const parsed = JSON.parse(r.stderr);
   assert.equal(parsed.source, "muse");
   assert.equal(parsed.target, "grok");
+});
+
+test("grok->muse uses the selected agent directory for custom roles", () => {
+  const dir = mkdtempSync(join(tmpdir(), "wfport-cli-"));
+  const src = join(dir, "flow.rhai");
+  writeFileSync(
+    src,
+    'let reviews = parallel([#{ prompt: "Review the API", agent_type: "readonly-reviewer", capability_mode: "read-only" }]);\ncomplete(reviews);',
+  );
+  const agentsDir = join(here, "fixtures", "agents");
+  const result = runCli([src, "--to", "muse", "--agents-dir", agentsDir]);
+  assert.equal(result.status, 2);
+  assert.match(result.stdout, /agentType: "general-purpose"/);
+  assert.doesNotMatch(result.stdout, /agentType: "readonly-reviewer"/);
+  assert.ok(
+    result.stdout.includes(JSON.stringify(join(agentsDir, "readonly-reviewer.md")).slice(1, -1)),
+  );
+  /** @type {{ gaps: import("../src/convert.mjs").Gap[] }} */
+  const report = JSON.parse(result.stderr);
+  assert.ok(
+    report.gaps.some(
+      (gap) =>
+        gap.kind === "agentType" && gap.detail.includes(join(agentsDir, "readonly-reviewer.md")),
+    ),
+  );
+  assert.ok(report.gaps.some((gap) => gap.kind === "capability"));
+});
+
+test("Muse seed to Grok retains meta, parallel reviews, and defined schemas and passes verify", () => {
+  const dir = mkdtempSync(join(tmpdir(), "wfport-cli-"));
+  const out = join(dir, "seed.rhai");
+  const report = join(dir, "seed.json");
+  const seed = join(here, "eval", "seeds", "seed.muse.js");
+  const converted = runCli([seed, "--to", "grok", "--out", out, "--report", report]);
+  assert.equal(converted.status, 2); // review gaps remain intentional
+  const code = readFileSync(out, "utf8");
+  /** @type {{ agentCallSites: number, parallelCallSites: number, gaps: import("../src/convert.mjs").Gap[] }} */
+  const parsed = JSON.parse(readFileSync(report, "utf8"));
+  assert.equal(parsed.agentCallSites, 4);
+  assert.equal(parsed.parallelCallSites, 1);
+  assert.match(code, /let meta = #\{\s+name: "seed",/);
+  assert.match(code, /let RESULT_SCHEMA = #\{/);
+  assert.match(code, /label: "review:correctness"/);
+  assert.match(code, /label: "review:tests"/);
+  assert.match(code, /let bootstrap = agent\(/);
+  assert.match(code, /let reviews = parallel\(jobs\)/);
+  assert.match(code, /let text = /);
+  for (const declaration of [
+    "let bootstrap = agent(",
+    "let reviews = parallel(jobs)",
+    "let text = ",
+  ]) {
+    assert.ok(code.indexOf(declaration) < code.indexOf("complete("));
+  }
+  assert.equal((code.match(/output_schema: RESULT_SCHEMA/g) ?? []).length, 4);
+  assert.ok(parsed.gaps.some((g) => g.kind === "meta" && /synthesized/.test(g.detail)));
+  assert.ok(
+    parsed.gaps.some(
+      (g) => g.kind === "control-flow" && /if \(wantFix\).*unconditionally/.test(g.detail),
+    ),
+  );
+  const verified = runCli(["verify", out, "--format", "agent"]);
+  assert.equal(verified.status, 0, verified.stdout + verified.stderr);
+  assert.match(verified.stdout, /RESULT valid=true errors=0 .*dialect=grok agents=4 parallel=1/);
 });
 
 test("same source and target is rejected", () => {

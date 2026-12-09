@@ -19,11 +19,13 @@ import {
   lineOf,
   codeOnly,
   collectSchemaConsts,
+  parseSchemaElements,
   regexLiteralEnd,
   MUSE_AGENT_TYPES,
   AGENT_READ_TOOLS,
   readAgentTools,
 } from "./convert.mjs";
+import { formatStamp } from "./stamp.mjs";
 
 /**
  * @typedef {import("./convert.mjs").Gap} Gap
@@ -120,6 +122,7 @@ import {
  * @property {number} closeIdx
  * @property {string} inner
  * @property {string | null} [binding]
+ * @property {{ line: number, expression: string }[]} [unresolvedEntries]
  *
  * @typedef {object} ParallelGroup
  * @property {ParallelFact} site
@@ -128,6 +131,7 @@ import {
  * @property {AgentCallFact[]} members
  *
  * @typedef {object} WorkflowFacts
+ * @property {"muse" | "claude"} [source]
  * @property {GrokMeta | null} meta
  * @property {AgentCallFact[]} calls
  * @property {number} parallelSites
@@ -141,6 +145,7 @@ import {
  * @property {ConstFact[]} [consts]
  * @property {LoopFact[]} [loops]
  * @property {BranchFact[]} [branches]
+ * @property {{ line: number, condition: string }[]} [unhandledBranches]
  * @property {boolean} [hasControlFlow]
  * @property {string | null} [returnSrc]
  * @property {string | null} [completeName]
@@ -2179,10 +2184,11 @@ function collectConsts(source, masked, skipNames) {
   const re = /(^|[^\w$])(const|let)\s+([A-Za-z_$][\w$]*)\s*=/g;
   let m;
   while ((m = re.exec(source)) !== null) {
-    if (masked[m.index] === " ") continue;
+    const keywordStart = m.index + m[1].length;
+    if (masked[keywordStart] === " ") continue;
     const name = m[3];
-    const lineStart0 = source.lastIndexOf("\n", m.index - 1) + 1;
-    if (/\bfor\s*\([^)]*$/.test(source.slice(lineStart0, m.index))) continue;
+    const lineStart0 = source.lastIndexOf("\n", keywordStart - 1) + 1;
+    if (/\bfor\s*\([^)]*$/.test(source.slice(lineStart0, keywordStart))) continue;
     if (skipNames.has(name) || out.some((c) => c.name === name)) continue;
     const eqIdx = source.indexOf("=", m.index);
     // Find the statement end: semicolon or newline at depth 0.
@@ -2246,6 +2252,7 @@ function collectConsts(source, masked, skipNames) {
         }
         if (c === "$" && n === "{") {
           tmplStack.push(depth);
+          state = "code";
           depth += 1;
           i += 1;
           continue;
@@ -2283,8 +2290,7 @@ function collectConsts(source, masked, skipNames) {
       .replace(/;$/, "")
       .trim();
     if (!expr || /^\s*require\s*\(/.test(expr)) continue;
-    const lineStart = source.lastIndexOf("\n", m.index - 1) + 1;
-    out.push({ name, expr, line: lineOf(source, m.index), start: lineStart, end });
+    out.push({ name, expr, line: lineOf(source, keywordStart), start: keywordStart, end });
   }
   out.sort((a, b) => a.start - b.start);
   return out;
@@ -2494,14 +2500,16 @@ function scanReturnValue(source, masked, from) {
   return raw || null;
 }
 
-// Extract canonical facts (the agent request shape) from Claude source.
+// Extract canonical facts from JS workflow source. Muse supplies a
+// request-object splitter; Claude passes prompt and options separately.
 // Only syntactic calls count: matches inside comments or string/template
 // text are not call sites (codeOnly masking, like the Muse converter).
 /**
  * @param {string} source
+ * @param {{ requestSplitter?: (expr: string) => { prompt: string, rest: string } | null }} [options]
  * @returns {WorkflowFacts}
  */
-export function extractFacts(source) {
+export function extractFacts(source, { requestSplitter } = {}) {
   /** @type {WorkflowFacts} */
   const facts = {
     meta: null,
@@ -2585,7 +2593,7 @@ export function extractFacts(source) {
   facts.parallels = parallels;
   facts.parallelSites = parallels.length;
   // agent() sites in code only, with positions for parallel membership.
-  /** @type {{ start: number, openIdx: number, closeIdx: number }[]} */
+  /** @type {{ start: number, openIdx: number, closeIdx: number, request?: { prompt: string, rest: string } }[]} */
   const sites = [];
   {
     const re = /(?<![\w$.])agent\s*\(/g;
@@ -2598,12 +2606,36 @@ export function extractFacts(source) {
       sites.push({ start: am.index, openIdx, closeIdx });
     }
   }
+  // Muse parallel entries are request objects, with no agent() call to
+  // discover. Give each literal its own position, even duplicate requests
+  // and entries separated by comments. Dynamic entries remain explicit gaps.
+  if (requestSplitter) {
+    for (const p of parallels) {
+      const arrOpen = skipTrivia(source, p.openIdx + 1);
+      if (source[arrOpen] !== "[") continue;
+      for (const entry of parseSchemaElements(source, arrOpen)) {
+        const expression = source.slice(entry.start, entry.end).trim();
+        const request = requestSplitter(expression);
+        if (request) {
+          sites.push({
+            start: entry.start,
+            openIdx: entry.start,
+            closeIdx: entry.end - 1,
+            request,
+          });
+        } else if (!sites.some((s) => s.start >= entry.start && s.start < entry.end)) {
+          (p.unresolvedEntries ??= []).push({ line: lineOf(source, entry.start), expression });
+        }
+      }
+    }
+  }
   sites.sort((a, b) => a.start - b.start);
   /** @param {number} pos @returns {boolean} */
   const inParallel = (pos) => parallels.some((p) => pos > p.openIdx && pos < p.closeIdx);
   for (const site of sites) {
     const args = splitTopLevel(source.slice(site.openIdx + 1, site.closeIdx));
-    const rawOpts = (args[1] ?? "").trim();
+    const request = site.request ?? (requestSplitter && args[0] ? requestSplitter(args[0]) : null);
+    const rawOpts = request ? `{ ${request.rest} }` : requestSplitter ? "" : (args[1] ?? "").trim();
     const isObjOpts = rawOpts.startsWith("{");
     const optsBody = (() => {
       if (!isObjOpts || !rawOpts) return "";
@@ -2633,7 +2665,7 @@ export function extractFacts(source) {
       start: site.start,
       openIdx: site.openIdx,
       closeIdx: site.closeIdx,
-      promptSrc: args[0] ?? "",
+      promptSrc: request ? request.prompt : (args[0] ?? ""),
       agentType,
       agentTypeExpr: agentTypeDyn,
       label: fieldLiteral(optsBody, "label"),
@@ -2649,7 +2681,8 @@ export function extractFacts(source) {
       schemaKind: classified.kind,
       schemaExpr: classified.kind === "named" ? null : (classified.expr ?? null),
       schemaInline: classified.kind === "inline" ? true : undefined,
-      dynamicOpts: !rawOpts ? undefined : isObjOpts ? undefined : true,
+      dynamicOpts:
+        requestSplitter && !request ? true : !rawOpts ? undefined : isObjOpts ? undefined : true,
       spreadOpts: isObjOpts && /\.\.\./.test(codeOnly(optsBody)) ? true : undefined,
       inParallel: inParallel(site.start) || undefined,
     });
@@ -2696,6 +2729,28 @@ export function extractFacts(source) {
   facts.helpers = collectHelpers(source, masked);
   facts.loops = collectLoops(source, masked);
   facts.branches = collectBranches(source, masked, facts);
+  if (requestSplitter) {
+    // The seed's one-sided args branch is outside the structural subset.
+    // Keep that limitation visible even when the raw output verifies.
+    const carriedRanges = [
+      ...(facts.helpers ?? []),
+      ...(facts.loops ?? []),
+      ...(facts.branches ?? []).filter((b) => b.simple),
+    ];
+    const re = /(?<![\w$])if\s*\(/g;
+    let m;
+    while ((m = re.exec(source)) !== null) {
+      if (masked[m.index] === " ") continue;
+      const start = m.index;
+      if (carriedRanges.some((r) => start >= r.start && start <= r.end)) continue;
+      const open = source.indexOf("(", m.index);
+      const close = matchDelim(source, open, "(", ")");
+      (facts.unhandledBranches ??= []).push({
+        line: lineOf(source, m.index),
+        condition: close < 0 ? "unbalanced condition" : source.slice(open + 1, close),
+      });
+    }
+  }
   {
     // Top-level return and hasReturn exclude helper bodies: the workflow
     // result is the top-level return, not a helper's early return.
@@ -3099,6 +3154,14 @@ function emitParallelSite(parallel, facts, gaps, seq, resVarOverride) {
   const jobsVar = `jobs${seq > 1 ? seq : ""}`;
   const resVar = resVarOverride ?? `panel${seq > 1 ? seq : ""}`;
   out.push(`let ${jobsVar} = [];`);
+  for (const entry of parallel.unresolvedEntries ?? []) {
+    gaps.push({
+      kind: "parallel",
+      line: entry.line,
+      detail: `dynamic Muse parallel entry ${entry.expression.slice(0, 60)} was not carried — add its request to the job list by hand`,
+    });
+    out.push("// TODO: add the dynamic Muse request recorded in the parallel gap.");
+  }
   if (!inner.length) {
     gaps.push({
       kind: "parallel",
@@ -3110,8 +3173,8 @@ function emitParallelSite(parallel, facts, gaps, seq, resVarOverride) {
     out.push("");
     return out;
   }
-  const mapMatch = /([A-Za-z_$][\w$.]*)\s*\.map\s*\(/.exec(parallel.inner);
-  const itemMatch = /\(\s*([A-Za-z_$][\w$]*)\s*(?:,[^)]*)?\)\s*=>/.exec(parallel.inner);
+  const mapMatch = /([A-Za-z_$][\w$.]*)\s*\.map\s*\(/.exec(codeOnly(parallel.inner));
+  const itemMatch = /\(\s*([A-Za-z_$][\w$]*)\s*(?:,[^)]*)?\)\s*=>/.exec(codeOnly(parallel.inner));
   if (mapMatch) {
     // parallel(xs.map((item) => () => agent(...))): build the job list with
     // a Rhai for loop so the item variable stays defined.
@@ -3191,6 +3254,8 @@ function lightFixes(text) {
  */
 function translateBlock(bodyJs, bodyStart, facts, gaps, ctr) {
   let text = bodyJs;
+  /** @type {{ start: number, end: number, text: string }[]} */
+  const replacements = [];
   // Nested parallels first (statement level): inline job-map arrays when
   // the site is an array literal of thunks; otherwise keep the call with
   // a gap.
@@ -3200,6 +3265,13 @@ function translateBlock(bodyJs, bodyStart, facts, gaps, ctr) {
   nestedParallels.sort((a, b) => b.start - a.start);
   for (const p of nestedParallels) {
     const rel = p.start - bodyStart;
+    for (const entry of p.unresolvedEntries ?? []) {
+      gaps.push({
+        kind: "parallel",
+        line: entry.line,
+        detail: `dynamic Muse parallel entry ${entry.expression.slice(0, 60)} was not carried — add its request to the job list by hand`,
+      });
+    }
     const innerCalls = (facts.calls ?? []).filter(
       (c) => (c.start ?? -1) > p.openIdx && (c.start ?? -1) < p.closeIdx,
     );
@@ -3215,12 +3287,16 @@ function translateBlock(bodyJs, bodyStart, facts, gaps, ctr) {
         line: p.line,
         detail: "nested parallel() rebuilt as an inline job-map array — verify labels/schemas",
       });
-      text = `${text.slice(0, rel)}parallel([${maps.join(", ")}])${text.slice(rel + (p.closeIdx - p.start + 1))}`;
+      replacements.push({
+        start: rel,
+        end: rel + (p.closeIdx - p.start + 1),
+        text: `parallel([${maps.join(", ")}])`,
+      });
     } else {
       // parallel(ARR.map((ITEM) => () => agent(...))): hoist a for loop
       // that builds the job list so ITEM stays defined, then barrier on it.
-      const mapMatch = /([A-Za-z_$][\w$.[\]]*)\s*\.map\s*\(/.exec(p.inner);
-      const itemMatch = /\(\s*([A-Za-z_$][\w$]*)\s*(?:,[^)]*)?\)\s*=>/.exec(p.inner);
+      const mapMatch = /([A-Za-z_$][\w$.[\]]*)\s*\.map\s*\(/.exec(codeOnly(p.inner));
+      const itemMatch = /\(\s*([A-Za-z_$][\w$]*)\s*(?:,[^)]*)?\)\s*=>/.exec(codeOnly(p.inner));
       if (mapMatch && innerCalls.length) {
         const arrExpr = mapMatch[1];
         const itemVar = itemMatch ? itemMatch[1] : "item";
@@ -3239,7 +3315,11 @@ function translateBlock(bodyJs, bodyStart, facts, gaps, ctr) {
           detail: `nested parallel() built via .map() over ${arrExpr} — carried as a for loop; wire dynamic options by hand`,
         });
         const loop = `let ${jobsVar} = [];\n${indent}for ${itemVar} in ${arrExpr} {\n${pushLines.join("\n")}\n${indent}}\n${indent}`;
-        text = `${text.slice(0, stmtStart)}${loop}${text.slice(stmtStart, rel)}parallel(${jobsVar})${text.slice(rel + (p.closeIdx - p.start + 1))}`;
+        replacements.push({
+          start: stmtStart,
+          end: rel + (p.closeIdx - p.start + 1),
+          text: `${loop}${text.slice(stmtStart, rel)}parallel(${jobsVar})`,
+        });
       } else {
         gaps.push({
           kind: "parallel",
@@ -3272,7 +3352,16 @@ function translateBlock(bodyJs, bodyStart, facts, gaps, ctr) {
       });
     }
     const opts = grokOptsFor(call, facts, gaps);
-    text = `${text.slice(0, rel)}agent(${prompt}, #{ ${opts.join(", ")} })${text.slice(relEnd + 1)}`;
+    replacements.push({
+      start: rel,
+      end: relEnd + 1,
+      text: `agent(${prompt}, #{ ${opts.join(", ")} })`,
+    });
+  }
+  // All offsets belong to bodyJs. Apply agent and parallel replacements
+  // together from right to left so an earlier fan-out cannot stale them.
+  for (const replacement of replacements.sort((a, b) => b.start - a.start)) {
+    text = text.slice(0, replacement.start) + replacement.text + text.slice(replacement.end);
   }
   // Statement-level normalization after all position math: the spliced
   // agent()/parallel() forms are already Rhai, and the normalizer leaves
@@ -3411,12 +3500,12 @@ function translateReturn(src, gaps, renames = new Map()) {
 /**
  * Lower canonical call-site facts to a Grok Build (Rhai) skeleton.
  * @param {WorkflowFacts} facts
- * @param {{ inputName?: string, sourceName?: string, agentsDir?: string | null }} [options]
+ * @param {{ inputName?: string, sourceName?: string, agentsDir?: string | null, from?: import("./route.mjs").Dialect | null }} [options]
  * @returns {{ code: string, gaps: Gap[] }}
  */
 export function emitGrokFromFacts(
   facts,
-  { inputName = "<input>", sourceName = "Claude Workflow", agentsDir = null } = {},
+  { inputName = "<input>", sourceName = "Claude Workflow", agentsDir = null, from = null } = {},
 ) {
   if (agentsDir && facts.agentsDir == null) facts.agentsDir = agentsDir;
   /** @type {Gap[]} */
@@ -3425,7 +3514,15 @@ export function emitGrokFromFacts(
   const out = [];
   /** @type {{ n: number }} */
   const stmtCtr = { n: 0 };
+  for (const branch of facts.unhandledBranches ?? []) {
+    gaps.push({
+      kind: "control-flow",
+      line: branch.line,
+      detail: `if (${branch.condition}) was not carried as a branch — contained calls may run unconditionally; restore the condition by hand`,
+    });
+  }
   const structural =
+    facts.source === "muse" ||
     (facts.helpers ?? []).length > 0 ||
     (facts.loops ?? []).length > 0 ||
     (facts.schemas ?? []).length > 0 ||
@@ -3434,10 +3531,34 @@ export function emitGrokFromFacts(
   out.push(`// Grok Build workflow derived from ${sourceName} ${inputName} via the`);
   out.push("// canonical agent-request form. Helpers, loops, and args reads are");
   out.push("// carried structurally; translate flagged prompts and gaps by hand.");
+  out.push(formatStamp(from ?? (sourceName === "Muse Workflow" ? "muse" : "claude"), "grok"));
   out.push("");
 
-  if (facts.meta) {
-    const m = facts.meta;
+  const synthesizedMeta = !facts.meta && facts.source === "muse";
+  const sourceBase = inputName.replace(/^.*[\\/]/, "").replace(/\.(?:muse\.)?(?:[cm]?js|ts)$/i, "");
+  const meta =
+    facts.meta ??
+    (synthesizedMeta
+      ? {
+          name:
+            sourceBase && sourceBase !== "<input>" && sourceBase !== "-"
+              ? sourceBase
+              : "converted-workflow",
+          description: "TODO: restore the Muse Workflow launch description",
+          whenToUse: "TODO: review when this workflow should be launched",
+          phases: [],
+        }
+      : null);
+  if (synthesizedMeta) {
+    gaps.push({
+      kind: "meta",
+      line: 1,
+      detail:
+        "Muse launch metadata is unavailable — synthesized Grok meta from the source filename; review name/description/when_to_use before running",
+    });
+  }
+  if (meta) {
+    const m = meta;
     out.push("let meta = #{");
     if (m.name) out.push(`    name: ${rhaiString(m.name)},`);
     if (m.description) out.push(`    description: ${rhaiString(m.description)},`);
@@ -3453,7 +3574,7 @@ export function emitGrokFromFacts(
         else out.push(`        #{ title: ${rhaiString(p.title)} },`);
       }
       out.push("    ],");
-    }
+    } else if (synthesizedMeta) out.push("    phases: [],");
     out.push("};");
     out.push("");
   } else {
@@ -3525,17 +3646,18 @@ export function emitGrokFromFacts(
     (facts.branches ?? []).filter((b) => b.simple).map((b) => b.target),
   );
   for (const t of branchTargets) emittedConsts.add(t);
-  for (const c of facts.consts ?? []) {
+  /** @param {ConstFact} c @returns {void} */
+  const emitConst = (c) => {
     if (
       /^[A-Z_][A-Z0-9_]*SCHEMA/.test(c.name) ||
       (/^[A-Z_]+$/.test(c.name) && /SCHEMA/.test(c.name))
     )
-      continue;
-    if (isDispatchConst(c.expr)) continue;
+      return;
+    if (isDispatchConst(c.expr)) return;
     // A null-initialized binding assigned in a carried branch (e.g.
     // `let picked = null`) is declared by the branch — emitting it here
     // would produce the invalid `let picked = ();`.
-    if (branchTargets.has(c.name) && /^(null|undefined|void 0)$/.test(c.expr.trim())) continue;
+    if (branchTargets.has(c.name) && /^(null|undefined|void 0)$/.test(c.expr.trim())) return;
     const arrow = asArrowFn(c.expr);
     if (arrow) {
       let fnBody = arrow.body;
@@ -3551,12 +3673,19 @@ export function emitGrokFromFacts(
       );
       out.push("");
       emittedConsts.add(c.name);
-      continue;
+      return;
     }
     out.push(`// source const ${c.name} (line ${c.line})`);
     out.push(`let ${c.name} = ${jsValueToRhai(c.expr, gaps, c.line)};`);
     out.push("");
     emittedConsts.add(c.name);
+  };
+  for (const c of facts.consts ?? []) {
+    if (facts.source === "muse") {
+      // Muse bindings are emitted among flow events below, so a value
+      // derived from an agent/parallel result never precedes its producer.
+      emittedConsts.add(c.name);
+    } else emitConst(c);
   }
   // Result bindings: `const x = await agent/parallel(...)` keeps the name x
   // on the Rhai call so later references (return {...}) stay defined.
@@ -3595,6 +3724,12 @@ export function emitGrokFromFacts(
   const inBranch = (pos) => inRanges(pos, branchRanges);
   /** @type {{ pos: number, kind: string, ref: any }[]} */
   const events = [];
+  if (facts.source === "muse") {
+    for (const c of facts.consts ?? []) {
+      if (!inBranch(c.start) && !isDispatchConst(c.expr))
+        events.push({ pos: c.start, kind: "const", ref: c });
+    }
+  }
   for (const p of facts.phaseCalls ?? []) {
     if (inRanges(p.start, helperRanges) || inRanges(p.start, loopRanges) || inBranch(p.start))
       continue;
@@ -3661,7 +3796,9 @@ export function emitGrokFromFacts(
     // calls inside helpers have no helper body to carry them here.
   } else {
     for (const ev of events) {
-      if (ev.kind === "phase") {
+      if (ev.kind === "const") {
+        emitConst(ev.ref);
+      } else if (ev.kind === "phase") {
         /** @type {PhaseCallFact} */
         const p = ev.ref;
         out.push(`phase(${jsExprToRhai(p.expr, gaps, p.line, false)});`);
@@ -3775,6 +3912,22 @@ function rhaiField(body, name) {
   } catch {
     return m[1];
   }
+}
+
+/**
+ * Read an option from its own top-level field, ignoring comments and nested maps.
+ * @param {string} body option map including its braces
+ * @param {string} name
+ * @returns {string | null}
+ */
+function rhaiOptionField(body, name) {
+  for (const part of splitTopLevel(body.slice(1, -1))) {
+    const key = new RegExp(`^\\s*${name}\\s*:`).exec(codeOnly(part));
+    if (!key) continue;
+    const literal = /^\s*"((?:[^"\\]|\\.)*)"/.exec(part.slice(key[0].length));
+    return literal ? rhaiField(`${name}: "${literal[1]}"`, name) : null;
+  }
+  return null;
 }
 
 // Find the right-hand-side expression of a top-level Rhai
@@ -4149,7 +4302,7 @@ export function extractGrokFacts(source) {
       openIdx: site.openIdx,
       closeIdx: site.closeIdx,
       promptSrc,
-      agentType: null,
+      agentType: rhaiOptionField(body, "agent_type"),
       binding,
       label: rhaiField(body, "label"),
       phase: rhaiField(body, "phase"),

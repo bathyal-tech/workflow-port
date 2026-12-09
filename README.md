@@ -1,5 +1,8 @@
 # workflow-port
 
+[![CI](https://github.com/bathyal-tech/workflow-port/actions/workflows/ci.yml/badge.svg)](https://github.com/bathyal-tech/workflow-port/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/bathyal-tech/workflow-port)](https://github.com/bathyal-tech/workflow-port/releases)
+[![License: MIT](https://img.shields.io/github/license/bathyal-tech/workflow-port)](LICENSE)
 [![skills.sh](https://skills.sh/b/bathyal-tech/workflow-port)](https://skills.sh/bathyal-tech/workflow-port)
 
 Convert [Claude Workflow](https://docs.claude.com) scripts
@@ -12,6 +15,72 @@ It does **codemod + gap report**, not a silent semantic port: everything
 mechanical is rewritten, and everything that needs a human decision is listed
 in a JSON report.
 
+## Quick look
+
+Input — a Claude workflow:
+
+```js
+export const meta = { name: "review", description: "Review a diff" };
+const FINDINGS = { type: "object", properties: { risks: { type: "array" } } };
+const findings = await parallel([
+  () => agent("List correctness risks in this diff", { label: "correctness", schema: FINDINGS }),
+  () => agent("List test gaps in this diff", { label: "tests", agentType: "readonly-reviewer" }),
+]);
+return { findings };
+```
+
+Convert it:
+
+```bash
+wfport review.js --to muse --out review.muse.js --report report.json   # exit 2: gaps to review
+```
+
+Output (Muse dialect; the converter-injected dispatch shim is elided):
+
+```js
+const meta /* Muse: name/description move to the Workflow launch */ = {
+  name: "review",
+  description: "Review a diff",
+};
+const findings = await parallel([
+  () =>
+    agent(
+      museDispatchArgs("List correctness risks in this diff", {
+        label: "correctness",
+        schema: FINDINGS,
+      }),
+    ).then(museResult),
+  () =>
+    agent(
+      museDispatchArgs("List test gaps in this diff", {
+        label: "tests",
+        agentType: "readonly-reviewer",
+      }),
+    ).then(museResult),
+]);
+return { status: museClassifyStatus([findings]), findings };
+```
+
+And the gap report says exactly what a human still owes:
+
+```json
+[
+  {
+    "kind": "agentType",
+    "line": 5,
+    "detail": "readonly-reviewer — mapped to general-purpose via museDispatchArgs; refine the role prompt by inlining .claude/agents/readonly-reviewer.md"
+  },
+  {
+    "kind": "return",
+    "line": 7,
+    "detail": "terminal return gained status: museClassifyStatus([...returned values]) — needs-fix only when a returned outcome reports needs-fix/abort/error/failed (legitimate null optional outcomes are ignored); confirm that classification matches the run's real outcomes"
+  }
+]
+```
+
+Six directions are supported (claude ↔ muse ↔ grok); `wfport verify` checks
+any workflow file against its dialect's rules without converting.
+
 ## Install
 
 Download the single binary for your platform from
@@ -19,19 +88,15 @@ Download the single binary for your platform from
 no runtime to install:
 
 ```bash
-# example: linux x64
-curl -L -o wfport \
-  https://github.com/bathyal-tech/workflow-port/releases/latest/download/wfport-linux-x64
+# example: linux x64 — download under the asset name so the checksum matches,
+# verify, then rename to wfport
+curl -LO https://github.com/bathyal-tech/workflow-port/releases/latest/download/wfport-linux-x64
+curl -LO https://github.com/bathyal-tech/workflow-port/releases/latest/download/checksums.sha256
+grep wfport-linux-x64 checksums.sha256 | sha256sum -c -   # macOS: shasum -a 256 -c -
+gh attestation verify ./wfport-linux-x64 --repo bathyal-tech/workflow-port   # optional provenance check
+mv wfport-linux-x64 wfport
 chmod +x wfport
 ./wfport --help
-```
-
-Verify the download against the release checksums (and, for provenance,
-`gh attestation verify ./wfport --repo bathyal-tech/workflow-port`):
-
-```bash
-curl -LO https://github.com/bathyal-tech/workflow-port/releases/latest/download/checksums.sha256
-sha256sum -c checksums.sha256 --ignore-missing   # macOS: shasum -a 256 -c checksums.sha256
 ```
 
 Release binaries are not yet code-signed, so first run needs one extra step:
@@ -101,6 +166,16 @@ the offending source line, a hint for each issue, and next steps. `--strict`
 exits 2 on warnings as well as errors. Exit 0 means valid (or
 warnings-only without `--strict`); exit 2 means validation errors.
 
+Provenance: no dialect records which host version created a workflow file
+(meta carries only name/description/whenToUse/phases, and Muse has no meta
+at all), so wfport stamps its own outputs —
+`// wfport:converted-by wfport@<version> from=claude to=muse` — and `verify`
+reads the stamp back (the `RESULT` line gains `converted_by=…`). If the
+stamp is older than the running wfport you get a `W_STAMP_OLDER` warning
+(re-convert to pick up converter fixes); if it is newer, `W_STAMP_NEWER`
+(upgrade wfport before trusting the file). Hand-authored files have no
+stamp and report no provenance.
+
 Checks per dialect include: the right meta block (`export const meta` for
 Claude, `let meta = #{...}` for Grok; Muse takes name/description at
 launch), the correct call shapes (`agent(prompt, opts)` + thunk fan-out for
@@ -131,6 +206,26 @@ with no `-o` flag is an error, since there is no safe default to convert to.
 | muse   | grok   | Skeleton + gaps, same as claude → grok                          |
 | grok   | muse   | Skeleton + gaps (capability, schemas, control flow need review) |
 | grok   | claude | Skeleton + gaps, same as grok → muse                            |
+
+## Limitations
+
+The JS-to-JS legs (claude ↔ muse) are full codemods. Every leg touching Grok
+is a **skeleton**: agent calls, meta, and schemas are lowered, but JS control
+flow, dynamically built fan-outs, and interpolated prompts have no mechanical
+Rhai equivalent — they arrive as gaps to translate by hand, and the raw output
+of a Grok leg may need those gaps closed before `wfport verify` passes.
+Muse→Grok synthesises reviewable meta from the source filename and carries
+static `parallel()` request lists and schema constants
+([#34](https://github.com/bathyal-tech/workflow-port/issues/34)). Dynamic request
+entries and unsupported conditional branches remain explicit gaps; in
+particular, calls in an uncarried one-sided `if` may run unconditionally
+until repaired. Grok→Muse maps custom `agent_type` values to
+`general-purpose` with a role prompt and an explicit gap
+([#35](https://github.com/bathyal-tech/workflow-port/issues/35)); read-only
+capability restrictions remain prompt-only. The design intent
+is that wfport never silently loses semantics: what it cannot port, it lists
+in the gap report (exit 2). Fidelity is exercised end-to-end by an LLM-judged
+eval on all three hosts — see [docs/roundtrip-harness.md](docs/roundtrip-harness.md).
 
 Passing `-o` a file path (the pre-0.2 spelling, e.g. `-o out.js`) still
 writes that file but prints a deprecation warning — use `--out` for the

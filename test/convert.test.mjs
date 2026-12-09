@@ -13,6 +13,7 @@ import {
 } from "../src/convert.mjs";
 import { emitGrok, extractFacts } from "../src/grok.mjs";
 import { verifyClaude, verifyGrok, verifyMuse } from "../src/verify.mjs";
+import { VERSION } from "../src/version.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const sample = readFileSync(join(here, "fixtures", "sample.workflow.js.txt"), "utf8");
@@ -70,7 +71,8 @@ test("grok: meta and agent calls lower to Rhai", () => {
   assert.match(code, /name: "sample-sweep"/);
   assert.match(code, /when_to_use: "Fixture only\."/);
   assert.match(code, /#\{ title: "Bootstrap"(, detail: "[^"]*")? \}/);
-  assert.match(code, /let r1 = agent\(/);
+  assert.match(code, /let first = agent\(/);
+  assert.match(code, /let pair = parallel\(jobs\)/);
   assert.match(code, /capability_mode: "all"/); // bg-fix
   assert.match(code, /capability_mode: "read-only"/); // readonly-reviewer
   assert.match(code, /output_schema: RESULT_SCHEMA/);
@@ -1127,4 +1129,17 @@ test("E7: helper-only returns do not satisfy the top-level return check", () => 
     museResult.errors.some((e) => e.code === "E_NO_RETURN"),
     "expected verifyMuse to flag the converted output's missing top-level return",
   );
+});
+
+test("provenance: claude->muse and claude->grok outputs carry the wfport stamp", () => {
+  const stamp = new RegExp(
+    `// wfport:converted-by wfport@${VERSION.replaceAll(".", "\\.")} from=claude to=`,
+  );
+  const muse = convert(sample, { inputName: "sample.workflow.js" });
+  assert.match(muse.code, new RegExp(`${stamp.source}muse`));
+  const grok = emitGrok(sample, { inputName: "sample.workflow.js" });
+  assert.match(grok.code, new RegExp(`${stamp.source}grok`));
+  // The stamp must not break the dialect checks on the outputs.
+  assert.equal(verifyMuse(muse.code).provenance?.wfport, VERSION);
+  assert.equal(verifyGrok(grok.code).provenance?.wfport, VERSION);
 });
