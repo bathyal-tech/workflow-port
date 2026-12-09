@@ -43,6 +43,27 @@ builds all five `wfport` binaries, attaches SLSA build-provenance
 attestations, and publishes the GitHub Release. Never push tags by hand —
 let the pipeline do it.
 
+## How maintainers handle outside PRs (safety model)
+
+So contributors know what to expect — and what will get a PR closed:
+
+- **Read before run.** Maintainers review the full diff before any code
+  executes. Fork-PR workflow runs stay in `action_required` until a
+  maintainer approves them; when they run, they run on GitHub-hosted
+  runners with a read-only token, never on a maintainer's machine first.
+- **No privileged triggers.** This repo does not use `pull_request_target`
+  or checkout the PR head inside a privileged workflow. Fork PRs get no
+  secrets and no write token — by GitHub design and by our `permissions:`
+  blocks.
+- **Workflow changes are owner-reviewed.** Anything under
+  `.github/workflows/` requires the code owner's approval (see
+  `.github/CODEOWNERS`), and all actions are pinned to full-length SHAs.
+  Dependabot proposes the bumps; a human merges them.
+- **Minutes are not a concern to game, but don't waste them.** The repo is
+  public, so standard GitHub-hosted runners are free; even so, please run
+  `bun run verify` locally before pushing so CI is a confirmation, not a
+  debugger.
+
 ## Code of conduct
 
 Participation is governed by our [Code of Conduct](CODE_OF_CONDUCT.md).
