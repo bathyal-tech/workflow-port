@@ -17,6 +17,11 @@ fixes only. Only the latest release is supported (see
 
 ## Releases
 
+- v0.4.0 — provenance stamps (`wfport verify` reports converter version),
+  contributor converter fixes (Grok↔Muse), repo hardening, release notes
+  generated from PRs with contributor thanks.
+- v0.3.11 — launch readiness: checksums/attestation docs, limitations,
+  storefront, launch kit.
 - v0.3.10 — edge-case hardening epic (E1–E12), dependabot action bumps.
 - v0.3.0 — six-leg LLM-judged conversion eval (local-only), Muse V1 body-shape
   output.
