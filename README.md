@@ -369,7 +369,12 @@ Security issues:
 
 ## Contributors
 
-<a href="https://github.com/wynx1123" title="wynx1123 — first outside contributor: per-host eval artifacts (#41), grok→muse agent_type mapping (#42), muse→grok structure preservation (#44)"><img src="https://github.com/wynx1123.png?size=100" width="50" height="50" alt="wynx1123" style="border-radius: 50%" /></a>
+<!-- Avatars are pre-cropped circles (transparent corners): GitHub strips
+     inline style from README HTML, so border-radius cannot round them.
+     Regenerate from https://github.com/<user>.png?size=400 with a circular
+     alpha mask at 200x200 and drop the PNG in docs/assets/contributors/. -->
+
+<a href="https://github.com/wynx1123" title="wynx1123 — first outside contributor: per-host eval artifacts (#41), grok→muse agent_type mapping (#42), muse→grok structure preservation (#44)"><img src="docs/assets/contributors/wynx1123.png" width="50" height="50" alt="wynx1123" /></a>
 
 ## License
 
