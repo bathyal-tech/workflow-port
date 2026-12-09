@@ -1,0 +1,5 @@
+# Workflow definitions execute code in CI with the repo token, and the
+# release workflow can publish binaries — changes here always need the
+# owner's review, including from maintainers' own forks.
+.github/workflows/ @bradywatkinson
+.github/CODEOWNERS @bradywatkinson
