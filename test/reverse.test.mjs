@@ -4,6 +4,7 @@ import { convert } from "../src/convert.mjs";
 import { emitGrok, emitGrokFromFacts, extractFacts, extractGrokFacts } from "../src/grok.mjs";
 import { extractMuseFacts, emitMuseFromFacts } from "../src/muse.mjs";
 import { convertMuseToClaude, emitClaudeFromFacts } from "../src/claude.mjs";
+import { VERSION } from "../src/version.mjs";
 
 const MUSE_SRC = `export default async function workflow(host) {
   host.phase("Bootstrap");
@@ -401,4 +402,26 @@ test("grok emitter wrapper keeps its legacy shape", () => {
   assert.match(code, /Claude Workflow f\.js/);
   assert.equal(facts.calls.length, 1);
   assert.ok(Array.isArray(gaps));
+});
+
+test("provenance: reverse and facts-based outputs carry the wfport stamp", () => {
+  const v = VERSION.replaceAll(".", "\\.");
+  const toClaude = convertMuseToClaude(MUSE_SRC, { inputName: "muse.workflow.js" });
+  assert.match(toClaude.code, new RegExp(`// wfport:converted-by wfport@${v} from=muse to=claude`));
+  const grokFacts = extractGrokFacts(GROK_SRC);
+  const toMuse = emitMuseFromFacts(grokFacts, { inputName: "sweep.rhai" });
+  assert.match(toMuse.code, new RegExp(`// wfport:converted-by wfport@${v} from=grok to=muse`));
+  const toClaude2 = emitClaudeFromFacts(grokFacts, { inputName: "sweep.rhai" });
+  assert.match(
+    toClaude2.code,
+    new RegExp(`// wfport:converted-by wfport@${v} from=grok to=claude`),
+  );
+  const museFacts = extractMuseFacts(
+    'const r = await agent({ input: "hi", label: "x" });\nreturn { status: "ok", ref: r, text: "done" };\n',
+  );
+  const toGrok = emitGrokFromFacts(museFacts, {
+    inputName: "m.muse.js",
+    sourceName: "Muse Workflow",
+  });
+  assert.match(toGrok.code, new RegExp(`// wfport:converted-by wfport@${v} from=muse to=grok`));
 });

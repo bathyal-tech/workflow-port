@@ -25,6 +25,7 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { formatStamp } from "./stamp.mjs";
 
 /**
  * A single item needing human review in the conversion report.
@@ -2534,6 +2535,7 @@ export function convert(
   // no host object — the runner wraps this text as a function body.
   const headerLines = [
     `// Converted from Claude Workflow${metaName ? ` "${metaName}"` : ""} by workflow-port.`,
+    formatStamp("claude", "muse"),
     "// Review every TODO/gap in the conversion report before running.",
   ];
   const restrictedTypes = [

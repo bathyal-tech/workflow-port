@@ -13,6 +13,7 @@ import {
   formatAgent,
   formatHuman,
 } from "../src/verify.mjs";
+import { VERSION } from "../src/version.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, "..");
@@ -336,6 +337,27 @@ test("cli: missing input and unknown format exit 1", () => {
   const missing = runVerify([join(tmpdir(), "no-such-file.muse.js")]);
   assert.equal(missing.status, 1);
   assert.match(missing.stderr, /cannot read/);
+});
+
+test("provenance: stamp is parsed and reported; unstamped files report null", () => {
+  const stamped = `// Converted from Claude Workflow "sweep" by workflow-port.\n// wfport:converted-by wfport@0.3.10 from=claude to=muse\n${MUSE_OK}`;
+  const result = verifyWorkflow(stamped, "muse");
+  assert.deepEqual(result.provenance, { wfport: "0.3.10", from: "claude", to: "muse" });
+  assert.match(formatAgent(result, "x.muse.js"), /converted_by=wfport@0\.3\.10/);
+  const unstamped = verifyWorkflow(MUSE_OK, "muse");
+  assert.equal(unstamped.provenance, null);
+  assert.doesNotMatch(formatAgent(unstamped, "x.muse.js"), /converted_by/);
+});
+
+test("provenance: stamp older/newer than the running wfport warns", () => {
+  const stamped = `// wfport:converted-by wfport@0.3.10 from=claude to=muse\n${MUSE_OK}`;
+  const older = verifyWorkflow(stamped, "muse", { wfportVersion: "0.4.0" });
+  assert.ok(older.warnings.some((w) => w.code === "W_STAMP_OLDER"));
+  assert.equal(older.ok, true);
+  const newer = verifyWorkflow(stamped, "muse", { wfportVersion: "0.3.9" });
+  assert.ok(newer.warnings.some((w) => w.code === "W_STAMP_NEWER"));
+  const current = verifyWorkflow(stamped, "muse", { wfportVersion: "0.3.10" });
+  assert.ok(!current.warnings.some((w) => w.code.startsWith("W_STAMP")));
 });
 
 test("cli: --help documents verify", () => {

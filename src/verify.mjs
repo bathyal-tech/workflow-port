@@ -9,6 +9,8 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import vm from "node:vm";
+import { parseStamp, compareVersions } from "./stamp.mjs";
+import { VERSION } from "./version.mjs";
 import {
   MUSE_AGENT_TYPES,
   codeOnly,
@@ -80,6 +82,7 @@ function parseCheck(source, errors) {
  * @property {VerifyIssue[]} errors
  * @property {VerifyIssue[]} warnings
  * @property {{ agentCalls: number, parallelSites: number }} stats
+ * @property {import("./stamp.mjs").Provenance | null} provenance
  *
  * @typedef {object} CallSite
  * @property {number} start
@@ -87,6 +90,42 @@ function parseCheck(source, errors) {
  * @property {number} closeIdx
  * @property {number} line
  */
+
+/**
+ * Attach converter provenance (the wfport:converted-by stamp) to a result
+ * and warn when the stamp's wfport version differs from the running one:
+ * older means the file predates converter fixes (re-convert to pick them
+ * up); newer means it may use output shapes this wfport does not know.
+ * @param {VerifyResult} result
+ * @param {string} source
+ * @param {string} wfportVersion
+ * @returns {VerifyResult}
+ */
+function withProvenance(result, source, wfportVersion) {
+  result.provenance = parseStamp(source);
+  if (result.provenance) {
+    const cmp = compareVersions(result.provenance.wfport, wfportVersion);
+    const stampText = `wfport@${result.provenance.wfport} (from=${result.provenance.from} to=${result.provenance.to})`;
+    if (cmp < 0) {
+      result.warnings.push({
+        severity: "warning",
+        code: "W_STAMP_OLDER",
+        line: 1,
+        message: `converted by ${stampText}; this wfport is ${wfportVersion} — re-convert the source to pick up converter fixes`,
+        hint: "Re-run wfport on the original source with this version, then re-verify.",
+      });
+    } else if (cmp > 0) {
+      result.warnings.push({
+        severity: "warning",
+        code: "W_STAMP_NEWER",
+        line: 1,
+        message: `converted by ${stampText}, newer than this wfport (${wfportVersion}) — it may use output shapes this version does not know`,
+        hint: "Upgrade wfport (self-update or the latest release), then re-verify.",
+      });
+    }
+  }
+  return result;
+}
 
 /** Converter-output fingerprint: converter shims mean choke-routed calls. @type {RegExp} */
 const CONVERTER_FINGERPRINT = /wfport:begin-helpers|Converted from .* by workflow-port/;
@@ -106,6 +145,10 @@ const GROK_CAPABILITIES = new Set(["all", "read-only"]);
 
 /** Next-step guidance per issue code for human output. @type {Record<string, string>} */
 const NEXT_STEPS = {
+  W_STAMP_OLDER:
+    "Re-convert the source with this wfport so the file picks up converter fixes since its stamp.",
+  W_STAMP_NEWER:
+    "Upgrade wfport before trusting this file — it was converted by a newer converter than the one checking it.",
   E_NO_META: "Add the dialect's meta block (see the hint on the error above).",
   E_META_FIELD: "Fill in the missing meta field so the workflow can be listed and launched.",
   E_WRAPPER: "Unwrap to the V1 body shape: drop the wrapper, use bare agent()/parallel() calls.",
@@ -341,10 +384,10 @@ function checkSchemaLiteral(literal, name, line, errors) {
 /**
  * Verify a Claude Workflow script.
  * @param {string} source
- * @param {{ agentsDir?: string | null }} [options]
+ * @param {{ agentsDir?: string | null, wfportVersion?: string }} [options]
  * @returns {VerifyResult}
  */
-export function verifyClaude(source, { agentsDir = null } = {}) {
+export function verifyClaude(source, { agentsDir = null, wfportVersion = VERSION } = {}) {
   /** @type {VerifyIssue[]} */
   const errors = [];
   /** @type {VerifyIssue[]} */
@@ -478,22 +521,27 @@ export function verifyClaude(source, { agentsDir = null } = {}) {
 
   parseCheck(source, errors);
 
-  return {
-    dialect: "claude",
-    ok: errors.length === 0,
-    errors,
-    warnings,
-    stats: { agentCalls: sites.length, parallelSites: parallels.sites.length },
-  };
+  return withProvenance(
+    {
+      dialect: "claude",
+      ok: errors.length === 0,
+      errors,
+      warnings,
+      stats: { agentCalls: sites.length, parallelSites: parallels.sites.length },
+      provenance: null,
+    },
+    source,
+    wfportVersion,
+  );
 }
 
 /**
  * Verify a Muse Workflow script (V1 body shape).
  * @param {string} source
- * @param {{ agentsDir?: string | null }} [options]
+ * @param {{ agentsDir?: string | null, wfportVersion?: string }} [options]
  * @returns {VerifyResult}
  */
-export function verifyMuse(source, { agentsDir = null } = {}) {
+export function verifyMuse(source, { agentsDir = null, wfportVersion = VERSION } = {}) {
   void agentsDir;
   /** @type {VerifyIssue[]} */
   const errors = [];
@@ -793,13 +841,18 @@ export function verifyMuse(source, { agentsDir = null } = {}) {
   checkShared(source, masked, sites, unclosed, errors, warnings, false);
   parseCheck(source, errors);
 
-  return {
-    dialect: "muse",
-    ok: errors.length === 0,
-    errors,
-    warnings,
-    stats: { agentCalls: sites.length, parallelSites: parallels.sites.length },
-  };
+  return withProvenance(
+    {
+      dialect: "muse",
+      ok: errors.length === 0,
+      errors,
+      warnings,
+      stats: { agentCalls: sites.length, parallelSites: parallels.sites.length },
+      provenance: null,
+    },
+    source,
+    wfportVersion,
+  );
 }
 
 /** JS constructs with no Rhai form. @type {{ re: RegExp, label: string }[]} */
@@ -824,7 +877,7 @@ const JS_SYNTAX = [
  * @param {string} source
  * @returns {VerifyResult}
  */
-export function verifyGrok(source) {
+export function verifyGrok(source, { wfportVersion = VERSION } = {}) {
   /** @type {VerifyIssue[]} */
   const errors = [];
   /** @type {VerifyIssue[]} */
@@ -1104,26 +1157,31 @@ export function verifyGrok(source) {
     });
   }
 
-  return {
-    dialect: "grok",
-    ok: errors.length === 0,
-    errors,
-    warnings,
-    stats: { agentCalls: dispatches, parallelSites: parallels.sites.length },
-  };
+  return withProvenance(
+    {
+      dialect: "grok",
+      ok: errors.length === 0,
+      errors,
+      warnings,
+      stats: { agentCalls: dispatches, parallelSites: parallels.sites.length },
+      provenance: null,
+    },
+    source,
+    wfportVersion,
+  );
 }
 
 /**
  * Verify a workflow script in any dialect.
  * @param {string} source
  * @param {Dialect} dialect
- * @param {{ agentsDir?: string | null }} [options]
+ * @param {{ agentsDir?: string | null, wfportVersion?: string }} [options]
  * @returns {VerifyResult}
  */
 export function verifyWorkflow(source, dialect, options = {}) {
   if (dialect === "claude") return verifyClaude(source, options);
   if (dialect === "muse") return verifyMuse(source, options);
-  return verifyGrok(source);
+  return verifyGrok(source, options);
 }
 
 /**
@@ -1141,7 +1199,10 @@ export function formatAgent(result, filename) {
   lines.push(
     `RESULT valid=${result.ok ? "true" : "false"} errors=${result.errors.length} ` +
       `warnings=${result.warnings.length} dialect=${result.dialect} ` +
-      `agents=${result.stats.agentCalls} parallel=${result.stats.parallelSites}`,
+      `agents=${result.stats.agentCalls} parallel=${result.stats.parallelSites}` +
+      (result.provenance
+        ? ` converted_by=wfport@${result.provenance.wfport} from=${result.provenance.from} to=${result.provenance.to}`
+        : ``),
   );
   return `${lines.join("\n")}\n`;
 }
@@ -1157,6 +1218,11 @@ export function formatAgent(result, filename) {
 export function formatHuman(result, filename, source) {
   const out = [];
   out.push(`wfport verify ${filename} (dialect: ${result.dialect})`);
+  if (result.provenance) {
+    out.push(
+      `Converted by wfport@${result.provenance.wfport} (${result.provenance.from} -> ${result.provenance.to}); this wfport is ${VERSION}.`,
+    );
+  }
   out.push("");
   if (result.ok && result.warnings.length === 0) {
     out.push(

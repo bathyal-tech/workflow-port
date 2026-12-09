@@ -11,6 +11,7 @@
 // nowhere to go.
 
 import { matchDelim, splitTopLevel, splitRequestObject, lineOf, codeOnly } from "./convert.mjs";
+import { formatStamp } from "./stamp.mjs";
 import {
   field,
   fieldIdent,
@@ -170,6 +171,7 @@ export function emitMuseFromFacts(
   /** @type {string[]} */
   const out = [];
   out.push(`// Converted from ${sourceName} ${inputName} by workflow-port.`);
+  out.push(formatStamp("grok", "muse"));
   out.push("// Review every TODO/gap in the conversion report before running.");
   out.push("");
 
