@@ -125,6 +125,8 @@ test("grok->muse uses the selected agent directory for custom roles", () => {
     ),
   );
   assert.ok(report.gaps.some((gap) => gap.kind === "capability"));
+});
+
 test("Muse seed to Grok retains meta, parallel reviews, and defined schemas and passes verify", () => {
   const dir = mkdtempSync(join(tmpdir(), "wfport-cli-"));
   const out = join(dir, "seed.rhai");
