@@ -61,7 +61,12 @@ Build a fancy, LLM-driven conversion test set for `wfport`:
   `bun test` and outside the CI `verify` gate. CI only
   `wfport verify`/parse-checks the three harness files and three
   seeds, and never claims a conversion passed. Local runs write
-  one merged git-ignored run report.
+  one merged git-ignored run report under `test/eval/out/`.
+  Candidates and gap reports are isolated by host and leg at
+  `test/eval/out/<host>/<leg>/`; converter and judge agents for
+  a host read and write that same directory. Host logs are at
+  `test/eval/out/<host>/host.log`. A `--only <host>` run preserves
+  the other hosts’ artifacts; rerunning a host replaces its own.
 - D8 — Iteration scope: **all layers in scope for 2 iterations**.
   Harness, `wfport` skill text, harness conversion/judge
   prompts, and `src/` converter may all be fixed when a failing
@@ -257,7 +262,9 @@ the edge-case epic and filed 2026-12-01:
 
 - Give each host its own candidate directory
   (`test/eval/out/<host>/<leg>/`) so tri-host runs stop
-  overwriting each other. → [issue #36](https://github.com/bathyal-tech/workflow-port/issues/36).
+  overwriting each other. Implemented in the launcher and all
+  three harnesses, with offline artifact-isolation tests.
+  → [issue #36](https://github.com/bathyal-tech/workflow-port/issues/36).
 - Reduce judge/converter variance on the roles axis (the
   capability-to-`agentType` mapping is where Muse-host judges
   disagree across runs). → [issue #37](https://github.com/bathyal-tech/workflow-port/issues/37).
