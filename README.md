@@ -5,15 +5,34 @@
 [![License: MIT](https://img.shields.io/github/license/bathyal-tech/workflow-port)](LICENSE)
 [![skills.sh](https://skills.sh/b/bathyal-tech/workflow-port)](https://skills.sh/bathyal-tech/workflow-port)
 
-Convert [Claude Workflow](https://docs.claude.com) scripts
-(`.claude/workflows/*.js`) to
-[Muse Workflow](https://muse.ai) scripts or
-[Grok Build](https://github.com/xai-org/grok-build) (`.grok/workflows/*.rhai`)
-scripts. Zero runtime dependencies; runs on [Bun](https://bun.sh).
+**Your workflow runs on one agent host. Your next project uses another.**
+
+Claude, Muse, and Grok each have a workflow dialect — and none of them
+read the others' files. A workflow you tuned on Claude won't run on Muse;
+a Grok script won't run anywhere else. Rewriting by hand is slow, and the
+easy parts (renaming calls) hide the hard parts (schemas, agent types,
+fan-out semantics) that silently change meaning.
+
+**wfport converts them for you — and tells you exactly what it couldn't.**
 
 It does **codemod + gap report**, not a silent semantic port: everything
-mechanical is rewritten, and everything that needs a human decision is listed
-in a JSON report.
+mechanical is rewritten, and everything that needs a human decision is
+listed in a JSON report. What wfport cannot port, it names — never drops.
+Zero runtime dependencies; one single-file binary; runs on
+[Bun](https://bun.sh) from source.
+
+## How it works
+
+Every source is first normalised to canonical facts — the strictest
+dialect's `agent` request shape. JS-to-JS legs (claude ↔ muse) rewrite the
+source text directly, so your control flow survives untouched. Legs
+touching Grok lower agent calls, meta, and schemas to a reviewable Rhai
+skeleton, with the untranslatable parts flagged as gaps. Outputs are
+stamped with the wfport version that made them, so `wfport verify` can
+tell you if a file predates converter fixes.
+
+Six directions are supported (claude ↔ muse ↔ grok); `wfport verify`
+checks any workflow file against its dialect's rules without converting.
 
 ## Quick look
 
@@ -78,9 +97,6 @@ And the gap report says exactly what a human still owes:
 ]
 ```
 
-Six directions are supported (claude ↔ muse ↔ grok); `wfport verify` checks
-any workflow file against its dialect's rules without converting.
-
 ## Install
 
 Download the single binary for your platform from
@@ -112,91 +128,25 @@ bun install
 bun bin/cli.mjs path/to/workflow.js --out workflow.muse.js --report report.json
 ```
 
-## Self-update
+Release binaries self-update when a newer version exists; skip the check
+with `--no-update-check`. An agent skill ships in this repo — install it
+with `npx skills add bathyal-tech/workflow-port` and your coding agent
+drives the CLI for you. Details: [docs/usage.md](docs/usage.md).
 
-Release binaries check GitHub Releases on every run, like the Codex CLI.
-When a newer version exists, interactive runs ask: **Update now**,
-**Skip**, or **Skip until next version** (remembered in
-`~/.config/wfport/update-state.json`). Updating replaces the binary and
-exits — rerun your command afterwards. Non-interactive runs print a
-one-line notice and continue. Skip the check with `--no-update-check` or
-`WFPORT_NO_UPDATE_CHECK=1`. Runs from source (`bun bin/cli.mjs`) never
-check: there is no installed binary to replace.
-
-## Agent skill
-
-An agent skill for `wfport` ships in this repo at
-`.agents/skills/wfport/SKILL.md`. It tells coding agents to run the CLI
-(download the binary, check `--help`, convert, read the gap report)
-instead of reimplementing the conversion by hand. Install it with the
-[`skills`](https://www.skills.sh/) CLI:
-
-```bash
-npx skills add bathyal-tech/workflow-port
-```
-
-## Usage
+## Use it
 
 ```bash
 wfport path/to/workflow.js --out workflow.muse.js --report report.json
 wfport path/to/workflow.js --to grok --out workflow.rhai --report report.json
 wfport .grok/workflows/flow.rhai -o muse --out flow.muse.js
-# without --out the converted source goes to stdout, the report to stderr
+wfport verify .claude/workflows/plan.js   # validate without converting
 ```
 
 Exit 0 means a clean mechanical conversion; exit 1 is a usage or config
-error; exit 2 means gaps need review.
-
-## Verify
-
-Validate any workflow file — an input before conversion or an output after
-it — without converting:
-
-```bash
-wfport verify .claude/workflows/plan.js                  # human-readable report
-wfport verify .muse/workflows/plan.js --format agent     # compact, for agents
-wfport verify .grok/workflows/plan.rhai --format json    # raw result object
-wfport verify flow.js --strict                            # warnings fail too
-```
-
-The dialect is inferred the same way as conversion (`-i` pins it).
-`--format agent` prints one `ERROR`/`WARN` line per issue plus a `RESULT`
-summary line — concise messages, no prose. The default human format adds
-the offending source line, a hint for each issue, and next steps. `--strict`
-exits 2 on warnings as well as errors. Exit 0 means valid (or
-warnings-only without `--strict`); exit 2 means validation errors.
-
-Provenance: no dialect records which host version created a workflow file
-(meta carries only name/description/whenToUse/phases, and Muse has no meta
-at all), so wfport stamps its own outputs —
-`// wfport:converted-by wfport@<version> from=claude to=muse` — and `verify`
-reads the stamp back (the `RESULT` line gains `converted_by=…`). If the
-stamp is older than the running wfport you get a `W_STAMP_OLDER` warning
-(re-convert to pick up converter fixes); if it is newer, `W_STAMP_NEWER`
-(upgrade wfport before trusting the file). Hand-authored files have no
-stamp and report no provenance.
-
-Checks per dialect include: the right meta block (`export const meta` for
-Claude, `let meta = #{...}` for Grok; Muse takes name/description at
-launch), the correct call shapes (`agent(prompt, opts)` + thunk fan-out for
-Claude, request objects for Muse, `#{...}` option maps + `complete()` for
-Grok), Muse-only restrictions (no `export`/`host.*`, built-in `agentType`s,
-the inline-schema subset), no JS syntax in Rhai, and shared rules (no
-imports, no `Date.now`/`Math.random`, top-level return, sane fan-out).
-Converter outputs verify clean: converter fingerprints (choke-routed
-dispatches, carried meta, prebuilt job lists, thunk fan-out) are recognized
-and reported as warnings at most.
-
-## Sources and targets
-
-The input can be any workflow dialect. `-i` / `--input` / `--from`
-(`claude|muse|grok`) pins the source; when omitted it is inferred from the
-input path (`.claude`, `.grok`, `muse`, or `.rhai` segments), then from the
-file content, and defaults to `claude`.
-
-`-o` / `--output` / `--to` (`claude|muse|grok`) pins the target. It defaults
-to `muse` for `claude` inputs and is required otherwise — a non-Claude input
-with no `-o` flag is an error, since there is no safe default to convert to.
+error; exit 2 means gaps need review. Without `--out` the converted source
+goes to stdout and the report to stderr. Full flags, source/target
+inference, and the deprecated `-o <file>` spelling:
+[docs/usage.md](docs/usage.md).
 
 | From   | To     | Fidelity                                                        |
 | ------ | ------ | --------------------------------------------------------------- |
@@ -207,156 +157,46 @@ with no `-o` flag is an error, since there is no safe default to convert to.
 | grok   | muse   | Skeleton + gaps (capability, schemas, control flow need review) |
 | grok   | claude | Skeleton + gaps, same as grok → muse                            |
 
-## Limitations
-
-The JS-to-JS legs (claude ↔ muse) are full codemods. Every leg touching Grok
-is a **skeleton**: agent calls, meta, and schemas are lowered, but JS control
-flow, dynamically built fan-outs, and interpolated prompts have no mechanical
-Rhai equivalent — they arrive as gaps to translate by hand, and the raw output
-of a Grok leg may need those gaps closed before `wfport verify` passes.
-Muse→Grok synthesises reviewable meta from the source filename and carries
-static `parallel()` request lists and schema constants
-([#34](https://github.com/bathyal-tech/workflow-port/issues/34)). Dynamic request
-entries and unsupported conditional branches remain explicit gaps; in
-particular, calls in an uncarried one-sided `if` may run unconditionally
-until repaired. Grok→Muse maps custom `agent_type` values to
-`general-purpose` with a role prompt and an explicit gap
-([#35](https://github.com/bathyal-tech/workflow-port/issues/35)); read-only
-capability restrictions remain prompt-only. The design intent
-is that wfport never silently loses semantics: what it cannot port, it lists
-in the gap report (exit 2). Fidelity is exercised end-to-end by an LLM-judged
-eval on all three hosts — see [docs/roundtrip-harness.md](docs/roundtrip-harness.md).
-
-Passing `-o` a file path (the pre-0.2 spelling, e.g. `-o out.js`) still
-writes that file but prints a deprecation warning — use `--out` for the
-output file and `-o` for the target dialect.
-
-## Mapping
-
-Every source is first normalized to canonical facts — the Muse `agent`
-request shape (`input`, `label`, `phase`, `schema`, `model`, original
-`agentType`). All emitters derive from those facts, except the JS-to-JS
-ports (claude ↔ muse), which rewrite the source text directly so control
-flow survives untouched.
-
-| Canonical        | Muse Workflow (V1 body)                                  | Grok Build (Rhai)                                                            |
-| ---------------- | -------------------------------------------------------- | ---------------------------------------------------------------------------- |
-| run shape        | top-level await, bare globals, no export                 | Rhai script, meta first                                                      |
-| meta             | `const meta` (name moves to launch)                      | `let meta = #{ name, description, when_to_use, phases: [#{ title }] }`       |
-| one agent        | `agent(museDispatchArgs(prompt, opts)).then(museResult)` | `agent(prompt, #{ label, capability_mode, output_schema, phase })`           |
-| fan-out          | `parallel([requests])`                                   | `parallel([#{ prompt, label, ... }])` (job list)                             |
-| phase / log      | `phase` / `log`                                          | `phase` / `log`                                                              |
-| custom agentType | `general-purpose` + report                               | `capability_mode` (`read-only` for reviewer-like types, else `all`) + report |
-| schema           | inline subset checked                                    | `output_schema` (re-quote as `#{ "type": ... }`) + report                    |
-| finish           | `return { status, ref, text }`                           | `complete(#{ ... })`                                                         |
-
-Muse output targets the V1 script-body shape the runner wraps as a function
-body: top-level `await`, bare `agent` / `parallel` / `phase` / `log` /
-`pipeline` / `args` / `budget` globals, no `export`, no `host` object. (An
-earlier release emitted the legacy `export default async function
-workflow(host)` wrapper with `host.*` calls; the runner's preflight rejects
-that shape, so it is no longer emitted — but it is still accepted on input,
-alongside the V1 body shape.)
-
-The Grok emitter emits a skeleton: meta and every agent call are lowered, but
-JS control flow, interpolated prompts, and dynamically built parallel job
-lists are flagged for hand translation — Rhai has no mechanical JS equivalent,
-and Grok-only primitives (`await_user`, `pause`, `budget()`) have no source
-counterpart to derive from.
-
-## What the report flags
-
-Custom `agentType`s (Muse only knows `general-purpose` / `workflow-subagent` —
-inline the `.claude/agents/<name>.md` prompt by hand); schema keys Muse inline
-schemas reject (`description`, `title`, `notes`, and constraint keys such as
-`minimum`, `anyOf`, `$ref`, …) are stripped from schema consts and reported —
-and recorded in a `wfport:preserve` comment block, so converting the Muse
-file back to Claude restores them instead of losing them for good;
-schemas over 4 KiB; dynamic
-option objects; `Date.now` / `Math.random`; fan-out beyond ~15 children; missing
-terminal `return { status, ref, text }`. The `--agents-dir` option (default:
-sibling `../agents`) checks whether each custom type's agent file exists.
-
-One special case: a Claude workflow that orders a third-party review by
-posting a mention through the GitHub MCP tools (for example asking Codex to
-review a PR via `mcp__github__add_issue_comment`). Muse children have no
-such MCP path, and who a comment posts _as_ depends on which route sends it,
-so wfport will not guess. With no directive it emits a `codex-mcp` gap naming
-both routes; a comment in the Claude source —
-`// wfport:codex-route script-only` (post via a local `scripts/codex-review.ts`
-script, as the account `gh` is authenticated as) or
-`// wfport:codex-route mcp-first` (keep the MCP-first prompt text) — declares
-the choice, and on `script-only` wfport applies the rewrite itself.
-
-## Design note: one canonical language?
-
-Grok has a third workflow dialect, so should there be one canonical definition
-with the rest derived — or a new agnostic language? This tool's bet:
-**canonize the strictest existing dialect (Muse's `agent` request-object
-form) and derive the others from it**, rather than inventing a fourth language.
-Muse's form is the most constrained (inline-schema subset, child caps,
-`result.ref` handoffs), so anything expressible there lowers cleanly to
-Claude's looser form; the reverse needs exactly the gap report this tool emits.
-A new agnostic DSL would also need to pick a side on semantics that genuinely
-differ (parallel-null-on-throw, resume replay, schema strictness) — that's a
-runtime project, not a converter. If a canonical IR emerges, it should be
-Muse's script-body shape, with emitters, not a fresh syntax.
-
-## Converted agents
-
-`muse --agents <JSON>` exists but its schema isn't in the exported wire schema
-(`muse schema generate-ts`), so converted agents ship as inlined prompts on
-`general-purpose` calls — not as launch overlays — until that schema is
-published.
-
-## Development
+## Verify
 
 ```bash
-bun install   # install dependencies
-bun test      # run the test suite (fixture in test/fixtures/)
-bun run verify  # format check + lint + typecheck + tests
-bun run build   # compile the single-file binary to dist/wfport
-bun run build:all  # cross-compile release binaries for all targets
+wfport verify .claude/workflows/plan.js                  # human-readable report
+wfport verify .muse/workflows/plan.js --format agent     # compact, for agents
+wfport verify .grok/workflows/plan.rhai --format json    # raw result object
+wfport verify flow.js --strict                            # warnings fail too
 ```
 
-Verification is set up with:
+Exit 0 means valid (warnings-only is fine without `--strict`); exit 2
+means validation errors. No dialect records which host version created a
+file, so wfport stamps its own outputs —
+`// wfport:converted-by wfport@<version> from=claude to=muse` — and
+`verify` warns if that stamp is older (`W_STAMP_OLDER`) or newer
+(`W_STAMP_NEWER`) than the running wfport. Per-dialect checks and the
+agent/JSON formats: [docs/verify.md](docs/verify.md).
 
-- [tsgo](https://github.com/microsoft/typescript-go) (`@typescript/native-preview`)
-  for typechecking JSDoc-annotated JavaScript (`bun run typecheck`)
-- [oxfmt](https://oxc.rs/docs/guide/usage/formatter) for formatting
-  (`bun run format`, `bun run format:check`)
-- [oxlint](https://oxc.rs/docs/guide/usage/linter) for linting (`bun run lint`)
-- [Husky](https://typicode.github.io/husky/) +
-  [lint-staged](https://github.com/lint-staged/lint-staged) for the pre-commit
-  hook, and [commitlint](https://commitlint.js.org/) with the
-  [conventional commits](https://www.conventionalcommits.org/) preset for
-  commit-message linting
+## Limitations
 
-## Prior art and references
+The JS-to-JS legs (claude ↔ muse) are full codemods. Every leg touching
+Grok is a **skeleton**: agent calls, meta, and schemas are lowered, but JS
+control flow, dynamically built fan-outs, and interpolated prompts arrive
+as gaps to translate by hand. Dynamic request entries and one-sided `if`
+branches stay explicit gaps, and read-only capability restrictions are
+prompt-only. The design intent is that wfport never silently loses
+semantics — what it cannot port, it lists. Full detail:
+[docs/limitations.md](docs/limitations.md).
 
-- [jscodeshift](https://github.com/facebook/jscodeshift) — the classic JS
-  codemod toolkit; this tool's Muse emitter follows the same rewrite-plus-review
-  philosophy on a narrower domain
-- [Bun single-file executables](https://bun.sh/docs/bundler/executables) —
-  how the release binaries are built
-- [TypeScript-Go (tsgo)](https://github.com/microsoft/typescript-go) — the
-  native typechecker behind `bun run typecheck`
-- [Oxc](https://oxc.rs/) — the toolchain behind oxlint and oxfmt
-- [Claude Code docs](https://docs.claude.com) and
-  [grok-build](https://github.com/xai-org/grok-build) — the source and target
-  workflow dialects
+## Documentation
 
-## Built with Muse
-
-This package — the Bun migration, the verification setup (Husky,
-commitlint, lint-staged, tsgo, oxlint, oxfmt), the release automation, and
-this documentation — was built entirely with
-[Muse Code](https://muse.ai), an agentic coding assistant, working from a
-short brief. Every change went through the same gates a human contributor
-hits: `bun run verify` (format, lint, typecheck, tests), conventional-commit
-message linting, and pre-commit hooks. The converter logic itself is
-intentionally conservative: it rewrites what is mechanical and reports what
-needs a person, and the assistant that built it worked the same way.
+| Page                                      | What it covers                                   |
+| ----------------------------------------- | ------------------------------------------------ |
+| [Usage](docs/usage.md)                    | Convert flags, inference, self-update, skill     |
+| [Verify](docs/verify.md)                  | Validation, formats, provenance stamps           |
+| [Mapping](docs/mapping.md)                | Dialect-by-dialect lowering, converted agents    |
+| [Gap report](docs/gap-report.md)          | Every flagged gap kind, the MCP special case     |
+| [Limitations](docs/limitations.md)        | What stays manual, and why                       |
+| [Design notes](docs/design-notes.md)      | Why canonicalise Muse, why gaps over silence     |
+| [Development](docs/development.md)        | Gates, prior art, built-with note                |
+| [Eval harness](docs/roundtrip-harness.md) | LLM-judged tri-host conversion eval (local-only) |
 
 ## Contributing
 

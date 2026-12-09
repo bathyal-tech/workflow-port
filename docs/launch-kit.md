@@ -45,13 +45,13 @@ web UI only).
 > workflow language — canonize the strictest existing dialect (Muse's
 > request-object form) and derive the others, because anything
 > expressible there lowers cleanly and everything else is exactly what
-> the gap report should say. The README's "Design note" section argues
+> the gap report should say. docs/design-notes.md argues
 > this in full; happy to be told why it's wrong.
 >
 > Built with an agentic coding assistant under the same gates a human
 > contributor hits (tests, lint, typecheck, conventional commits) —
-> the repo's README discloses that. Known limitations are in the
-> README's Limitations section, not buried.
+> docs/development.md discloses that. Known limitations are in
+> docs/limitations.md, not buried.
 >
 > Feedback most wanted: (1) workflows of yours that convert badly —
 > the nastier the better, file them as issues; (2) whether the gap
