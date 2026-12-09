@@ -24,6 +24,7 @@ import {
   AGENT_READ_TOOLS,
   readAgentTools,
 } from "./convert.mjs";
+import { formatStamp } from "./stamp.mjs";
 
 /**
  * @typedef {import("./convert.mjs").Gap} Gap
@@ -3411,12 +3412,12 @@ function translateReturn(src, gaps, renames = new Map()) {
 /**
  * Lower canonical call-site facts to a Grok Build (Rhai) skeleton.
  * @param {WorkflowFacts} facts
- * @param {{ inputName?: string, sourceName?: string, agentsDir?: string | null }} [options]
+ * @param {{ inputName?: string, sourceName?: string, agentsDir?: string | null, from?: import("./route.mjs").Dialect | null }} [options]
  * @returns {{ code: string, gaps: Gap[] }}
  */
 export function emitGrokFromFacts(
   facts,
-  { inputName = "<input>", sourceName = "Claude Workflow", agentsDir = null } = {},
+  { inputName = "<input>", sourceName = "Claude Workflow", agentsDir = null, from = null } = {},
 ) {
   if (agentsDir && facts.agentsDir == null) facts.agentsDir = agentsDir;
   /** @type {Gap[]} */
@@ -3434,6 +3435,7 @@ export function emitGrokFromFacts(
   out.push(`// Grok Build workflow derived from ${sourceName} ${inputName} via the`);
   out.push("// canonical agent-request form. Helpers, loops, and args reads are");
   out.push("// carried structurally; translate flagged prompts and gaps by hand.");
+  out.push(formatStamp(from ?? (sourceName === "Muse Workflow" ? "muse" : "claude"), "grok"));
   out.push("");
 
   if (facts.meta) {

@@ -88,19 +88,15 @@ Download the single binary for your platform from
 no runtime to install:
 
 ```bash
-# example: linux x64
-curl -L -o wfport \
-  https://github.com/bathyal-tech/workflow-port/releases/latest/download/wfport-linux-x64
+# example: linux x64 — download under the asset name so the checksum matches,
+# verify, then rename to wfport
+curl -LO https://github.com/bathyal-tech/workflow-port/releases/latest/download/wfport-linux-x64
+curl -LO https://github.com/bathyal-tech/workflow-port/releases/latest/download/checksums.sha256
+grep wfport-linux-x64 checksums.sha256 | sha256sum -c -   # macOS: shasum -a 256 -c -
+gh attestation verify ./wfport-linux-x64 --repo bathyal-tech/workflow-port   # optional provenance check
+mv wfport-linux-x64 wfport
 chmod +x wfport
 ./wfport --help
-```
-
-Verify the download against the release checksums (and, for provenance,
-`gh attestation verify ./wfport --repo bathyal-tech/workflow-port`):
-
-```bash
-curl -LO https://github.com/bathyal-tech/workflow-port/releases/latest/download/checksums.sha256
-sha256sum -c checksums.sha256 --ignore-missing   # macOS: shasum -a 256 -c checksums.sha256
 ```
 
 Release binaries are not yet code-signed, so first run needs one extra step:
@@ -169,6 +165,16 @@ summary line — concise messages, no prose. The default human format adds
 the offending source line, a hint for each issue, and next steps. `--strict`
 exits 2 on warnings as well as errors. Exit 0 means valid (or
 warnings-only without `--strict`); exit 2 means validation errors.
+
+Provenance: no dialect records which host version created a workflow file
+(meta carries only name/description/whenToUse/phases, and Muse has no meta
+at all), so wfport stamps its own outputs —
+`// wfport:converted-by wfport@<version> from=claude to=muse` — and `verify`
+reads the stamp back (the `RESULT` line gains `converted_by=…`). If the
+stamp is older than the running wfport you get a `W_STAMP_OLDER` warning
+(re-convert to pick up converter fixes); if it is newer, `W_STAMP_NEWER`
+(upgrade wfport before trusting the file). Hand-authored files have no
+stamp and report no provenance.
 
 Checks per dialect include: the right meta block (`export const meta` for
 Claude, `let meta = #{...}` for Grok; Muse takes name/description at

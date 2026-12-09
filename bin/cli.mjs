@@ -313,6 +313,7 @@ if (source === "claude" && target === "muse") {
     inputName: /** @type {string} */ (input),
     sourceName: "Muse Workflow",
     agentsDir,
+    from: "muse",
   });
   code = grok.code;
   report = {
