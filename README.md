@@ -369,7 +369,7 @@ Security issues:
 
 ## Contributors
 
-<a href="https://github.com/wynx1123" title="wynx1123 — first outside contributor: per-host eval artifacts (#41), grok→muse agent_type mapping (#42), muse→grok structure preservation (#44)"><img src="https://github.com/wynx1123.png?size=100" width="50" height="50" alt="wynx1123" /></a>
+<a href="https://github.com/wynx1123" title="wynx1123 — first outside contributor: per-host eval artifacts (#41), grok→muse agent_type mapping (#42), muse→grok structure preservation (#44)"><img src="https://github.com/wynx1123.png?size=100" width="50" height="50" alt="wynx1123" style="border-radius: 50%" /></a>
 
 ## License
 
