@@ -3,6 +3,7 @@
 [![CI](https://github.com/bathyal-tech/workflow-port/actions/workflows/ci.yml/badge.svg)](https://github.com/bathyal-tech/workflow-port/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/bathyal-tech/workflow-port)](https://github.com/bathyal-tech/workflow-port/releases)
 [![License: MIT](https://img.shields.io/github/license/bathyal-tech/workflow-port)](LICENSE)
+[![npm](https://img.shields.io/npm/v/wfport)](https://www.npmjs.com/package/wfport)
 [![skills.sh](https://skills.sh/b/bathyal-tech/workflow-port)](https://skills.sh/bathyal-tech/workflow-port)
 
 **Your workflow runs on one agent host. Your next project uses another.**
@@ -99,7 +100,13 @@ And the gap report says exactly what a human still owes:
 
 ## Install
 
-Download the single binary for your platform from
+Run it without installing, via npm:
+
+```bash
+bunx wfport path/to/workflow.js --to muse --out workflow.muse.js   # or: npx wfport …
+```
+
+Or download the single binary for your platform from
 [GitHub Releases](https://github.com/bathyal-tech/workflow-port/releases) —
 no runtime to install:
 
