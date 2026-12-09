@@ -10,7 +10,18 @@
 // gap, and every conversion to Muse reports one when the incoming meta has
 // nowhere to go.
 
-import { matchDelim, splitTopLevel, splitRequestObject, lineOf, codeOnly } from "./convert.mjs";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import {
+  matchDelim,
+  splitTopLevel,
+  splitRequestObject,
+  lineOf,
+  codeOnly,
+  MUSE_AGENT_TYPES,
+  museRoleFor,
+  museAgentFileRole,
+} from "./convert.mjs";
 import { formatStamp } from "./stamp.mjs";
 import {
   field,
@@ -159,12 +170,12 @@ function jsField(value, key) {
 // Lower canonical facts to a Muse Workflow script skeleton (V1 body shape).
 /**
  * @param {WorkflowFacts} facts
- * @param {{ inputName?: string, sourceName?: string }} [options]
+ * @param {{ inputName?: string, sourceName?: string, agentsDir?: string | null }} [options]
  * @returns {{ code: string, gaps: Gap[] }}
  */
 export function emitMuseFromFacts(
   facts,
-  { inputName = "<input>", sourceName = "Grok Build" } = {},
+  { inputName = "<input>", sourceName = "Grok Build", agentsDir = facts.agentsDir ?? null } = {},
 ) {
   /** @type {Gap[]} */
   const gaps = [];
@@ -253,10 +264,27 @@ export function emitMuseFromFacts(
         detail: "options built dynamically — map agentType/schema onto the agent request by hand",
       });
     }
+    let agentType = call.agentType;
+    let promptExpr = prompt ?? `"TODO: translate prompt (source line ${call.line})"`;
+    if (agentType && !MUSE_AGENT_TYPES.has(agentType)) {
+      const file = agentsDir ? join(agentsDir, `${agentType}.md`) : null;
+      const agentFile = file && existsSync(file) ? file : null;
+      const fallback = museRoleFor(agentType);
+      const role = agentFile ? museAgentFileRole(agentFile, fallback) : fallback;
+      promptExpr = `${JSON.stringify(`${role}\n\n`)} + (${promptExpr})`;
+      gaps.push({
+        kind: "agentType",
+        line: call.line,
+        detail: agentFile
+          ? `${agentType} — mapped to general-purpose; role prompt points at ${agentFile} (child reads it fresh at dispatch)`
+          : `${agentType} — mapped to general-purpose with a short fallback role; refine it by inlining the source agent file's prompt`,
+      });
+      agentType = "general-purpose";
+    }
     /** @type {string[]} */
     const opts = [];
     for (const rendered of [
-      call.agentType ? `agentType: ${JSON.stringify(call.agentType)}` : null,
+      agentType ? `agentType: ${JSON.stringify(agentType)}` : null,
       jsField(call.label, "label"),
       jsField(call.phase, "phase"),
       jsField(call.model, "model"),
@@ -264,7 +292,6 @@ export function emitMuseFromFacts(
     ]) {
       if (rendered) opts.push(rendered);
     }
-    const promptExpr = prompt ?? `"TODO: translate prompt (source line ${call.line})"`;
     return `agent({ input: ${promptExpr}${opts.length ? `, ${opts.join(", ")}` : ""} })`;
   };
 

@@ -281,6 +281,9 @@ the edge-case epic and filed 2026-12-01:
   `general-purpose` with an inlined role like the Claude→Muse
   choke point does. Confirmed still live on v0.3.10
   (`E_AGENT_TYPE` ×2 on the Grok seed). → [issue #35](https://github.com/bathyal-tech/workflow-port/issues/35).
+  Resolved in the current converter: custom roles map to `general-purpose`
+  with an agent-file reference or named fallback prompt and a review gap;
+  the seed now verifies with no errors. Read-only capability-loss gaps remain.
 
 ## Unresolved
 

@@ -1,10 +1,16 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { convert } from "../src/convert.mjs";
 import { emitGrok, emitGrokFromFacts, extractFacts, extractGrokFacts } from "../src/grok.mjs";
 import { extractMuseFacts, emitMuseFromFacts } from "../src/muse.mjs";
 import { convertMuseToClaude, emitClaudeFromFacts } from "../src/claude.mjs";
+import { verifyMuse } from "../src/verify.mjs";
 import { VERSION } from "../src/version.mjs";
+
+const here = dirname(fileURLToPath(import.meta.url));
 
 const MUSE_SRC = `export default async function workflow(host) {
   host.phase("Bootstrap");
@@ -158,6 +164,115 @@ test("grok->muse: labels pass through, read-only and schema need review", () => 
   assert.ok(gaps.some((g) => g.kind === "capability"));
   assert.ok(!gaps.some((g) => g.kind === "control-flow"));
   assert.ok(!gaps.some((g) => g.kind === "return"));
+});
+
+test("grok->muse: custom sequential and parallel roles map to valid Muse requests", () => {
+  const source = [
+    'let worker = agent("Run inventory", #{ agent_type: "tl-reporter", label: "worker", capability_mode: "all" });',
+    'let reviews = parallel([#{ prompt: "Review correctness", agent_type: "readonly-reviewer", label: "correctness", capability_mode: "read-only" }, #{ prompt: "Review coverage", agent_type: "readonly-reviewer", label: "coverage", capability_mode: "read-only" }]);',
+    "complete(#{ worker: worker, reviews: reviews });",
+  ].join("\n");
+  const facts = extractGrokFacts(source);
+  const agentsDir = join(here, "fixtures", "agents");
+  const { code, gaps } = emitMuseFromFacts(facts, { agentsDir });
+  const calls = extractMuseFacts(code).calls;
+  assert.deepEqual(
+    calls.map((call) => call.agentType),
+    ["general-purpose", "general-purpose", "general-purpose"],
+  );
+  assert.deepEqual(
+    calls.map((call) => call.label),
+    ["worker", "correctness", "coverage"],
+  );
+  const inputs = calls.map((call) => new Function(`return ${call.promptSrc}`)());
+  assert.ok(inputs[0].includes(join(agentsDir, "tl-reporter.md")));
+  assert.ok(inputs[0].endsWith("\n\nRun inventory"));
+  for (const input of inputs.slice(1)) {
+    assert.ok(input.includes(join(agentsDir, "readonly-reviewer.md")));
+    assert.match(input, /read-only reviewer/);
+  }
+  assert.ok(inputs[1].endsWith("\n\nReview correctness"));
+  assert.ok(inputs[2].endsWith("\n\nReview coverage"));
+  assert.equal(gaps.filter((gap) => gap.kind === "agentType").length, 3);
+  assert.equal(gaps.filter((gap) => gap.kind === "capability").length, 2);
+  assert.deepEqual(verifyMuse(code).errors, []);
+  // The Muse mapping must not mutate shared facts or the Claude route.
+  assert.deepEqual(
+    facts.calls.map((call) => call.agentType),
+    ["tl-reporter", "readonly-reviewer", "readonly-reviewer"],
+  );
+  const claude = emitClaudeFromFacts(facts);
+  assert.match(claude.code, /agentType: "tl-reporter"/);
+  assert.match(claude.code, /agentType: "readonly-reviewer"/);
+});
+
+test("grok sequential roles ignore commented keys, nested maps, and string contents", () => {
+  const source = [
+    'let r = agent("Review", #{',
+    '  // agent_type: "disabled-reviewer",',
+    '  /* agent_type: "block-reviewer", */',
+    '  metadata: #{ agent_type: "nested-reviewer" },',
+    '  note: "agent_type: \\"string-reviewer\\"",',
+    '  agent_type: "general-purpose", capability_mode: "all"',
+    "});",
+    "complete(r);",
+  ].join("\n");
+  const facts = extractGrokFacts(source);
+  assert.equal(facts.calls[0].agentType, "general-purpose");
+  const { code, gaps } = emitMuseFromFacts(facts);
+  assert.equal(extractMuseFacts(code).calls[0].agentType, "general-purpose");
+  assert.ok(!gaps.some((gap) => gap.kind === "agentType"));
+  assert.deepEqual(verifyMuse(code).errors, []);
+});
+
+test("grok->muse: missing custom role files retain a named fallback and review gap", () => {
+  const facts = extractGrokFacts(
+    'let r = parallel([#{ prompt: "Inspect the API", agent_type: "custom-specialist" }]);\ncomplete(r);',
+  );
+  const { code, gaps } = emitMuseFromFacts(facts, { agentsDir: join(here, "missing-agents") });
+  const call = extractMuseFacts(code).calls[0];
+  assert.equal(call.agentType, "general-purpose");
+  const input = new Function(`return ${call.promptSrc}`)();
+  assert.match(input, /You are a custom-specialist agent/);
+  assert.ok(input.endsWith("\n\nInspect the API"));
+  assert.ok(gaps.some((gap) => gap.kind === "agentType" && /fallback role/.test(gap.detail)));
+  assert.deepEqual(verifyMuse(code).errors, []);
+});
+
+test("grok->muse: built-in types and prompts remain unchanged", () => {
+  const facts = extractGrokFacts(
+    [
+      "let result = parallel([",
+      '#{ prompt: "Do the work", agent_type: "general-purpose" },',
+      '#{ prompt: "Run the workflow", agent_type: "workflow-subagent" },',
+      '#{ prompt: "Use the default" },',
+      "]);",
+      "complete(result);",
+    ].join("\n"),
+  );
+  const { code, gaps } = emitMuseFromFacts(facts);
+  const calls = extractMuseFacts(code).calls;
+  assert.deepEqual(
+    calls.map((call) => call.agentType),
+    ["general-purpose", "workflow-subagent", null],
+  );
+  assert.deepEqual(
+    calls.map((call) => JSON.parse(call.promptSrc)),
+    ["Do the work", "Run the workflow", "Use the default"],
+  );
+  assert.ok(!gaps.some((gap) => gap.kind === "agentType"));
+  assert.deepEqual(verifyMuse(code).errors, []);
+});
+
+test("grok->muse: canonical eval seed verifies without custom-agent errors", () => {
+  const source = readFileSync(join(here, "eval", "seeds", "seed.grok.rhai"), "utf8");
+  const { code, gaps } = emitMuseFromFacts(extractGrokFacts(source), {
+    agentsDir: join(here, "eval", "agents"),
+  });
+  assert.deepEqual(verifyMuse(code).errors, []);
+  assert.equal(extractMuseFacts(code).calls.length, 4);
+  assert.equal(gaps.filter((gap) => gap.kind === "agentType").length, 4);
+  assert.equal(gaps.filter((gap) => gap.kind === "capability").length, 2);
 });
 
 test("grok->muse/claude: linear scripts carry no control-flow gap", () => {
