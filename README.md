@@ -369,14 +369,7 @@ Security issues:
 
 ## Contributors
 
-- [wynx1123](https://github.com/wynx1123) — first outside contributor:
-  per-host eval artifact directories
-  ([#41](https://github.com/bathyal-tech/workflow-port/pull/41)), grok→muse
-  custom `agent_type` mapping
-  ([#42](https://github.com/bathyal-tech/workflow-port/pull/42)), and
-  muse→grok structure preservation — synthesised meta, `parallel()` and
-  schema carry-over
-  ([#44](https://github.com/bathyal-tech/workflow-port/pull/44)).
+<a href="https://github.com/wynx1123" title="wynx1123 — first outside contributor: per-host eval artifacts (#41), grok→muse agent_type mapping (#42), muse→grok structure preservation (#44)"><img src="https://github.com/wynx1123.png?size=100" width="50" height="50" alt="wynx1123" /></a>
 
 ## License
 
